@@ -1,5 +1,13 @@
 # Open Voice Cursor fork
 
+## North Star
+
+Our ultimate goal is **1:1 parity with OpenAI Skydive’s user-facing capabilities**. Match its responsiveness, continuous screen awareness, real-time voice interaction, ability to follow corrections and retain context, autonomy, and task completion speed.
+
+Every step toward parity must **keep voice transcription on this Mac** and **use the owner’s signed-in ChatGPT subscription** for model requests. Never require cloud transcription or a separately billed API key to achieve parity.
+
+Prioritize gaps users can observe. Compare equivalent tasks for time to first action, completion time, accuracy and recovery from interruptions. Clearly distinguish measured results from unverified parity goals.
+
 This Codex workspace may still be named **Freefall**. It contains [snikkam06/open-voice-cursor](https://github.com/snikkam06/open-voice-cursor). The integration branch is `codex/chatgpt-local-voice`. Version 0.1.6 at `4b6e9ba` introduced Live Mode. Internal SkySteer names remain in the Swift package.
 
 Check `git status -sb` and the current branch before editing. Base parallel work on the fork’s integration branch unless directed otherwise. Use separate worktrees for concurrent changes, preserve other agents’ edits and coordinate installs so only one build replaces the shared app.
