@@ -148,6 +148,24 @@ import SkySteerCore
         XCTAssertEqual(events.events.first(where: { $0.kind == .request })?.frameID, 11)
     }
 
+    func testLateFinalPreservesLocalLaunchReceiptForTheCorrection() async throws {
+        try say("Open Safari")
+        let early = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(early)
+        let original = ticket
+        let accepted = try XCTUnwrap(brain.gate.advance(from: original, accept: true))
+        ticket = brain.gate.advance(held: true)
+        brain.hearVoice("Open Safari and edit the poster", ticket: accepted, original: original, enabled: true)
+        brain.holdForSpeech(ticket: ticket)
+        try await finish("Actually change the heading instead")
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(server.requests.count, 1)
+        let request = try XCTUnwrap(server.requests.first)
+        XCTAssertTrue(request.text.contains("Open Safari and edit the poster"))
+        XCTAssertTrue(request.text.contains("Actually change the heading instead"))
+        XCTAssertTrue(request.text.contains("Already dispatched locally in this utterance: open Safari"))
+    }
+
     func testPlanningIsBoundedAndDiscardedOnCorrection() async throws {
         server.reply = { request, _ in request.answer(["The playlist is on the left."]) }
         try say("Find the playlist on the screen")

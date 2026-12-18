@@ -168,6 +168,53 @@ import SkySteerCore
         }
     }
 
+    func testCompactionPreservesTheSubjectAndLatestChange() {
+        var ledger = Ledger()
+        ledger.told("Edit the heading in the poster")
+        for index in 1...9 { ledger.told("Use style \(index)") }
+        for text in [ledger.summary, ledger.subject ?? ""] {
+            XCTAssertTrue(text.contains("Edit the heading in the poster"))
+            XCTAssertTrue(text.contains("Use style 9"))
+            XCTAssertFalse(text.contains("Use style 1"))
+        }
+    }
+
+    func testExplicitStopDropsPriorTaskContext() async throws {
+        let events = Collector()
+        let (brain, bodies) = brain(lines: [["wait 3000", "click 20 20"], ["done"]],
+                                    frames: FakeFrames(makeFrame(id: 1)), events: events)
+        defer { brain.shutdown() }
+        brain.submit("Make the header orange")
+        _ = await waitUntil { events.events.contains { $0.verb == "wait" } }
+        brain.stopTask(.cancelled)
+        _ = await waitUntil { !brain.isTaskOpen }
+        brain.submit("Read the time")
+        _ = await waitUntil { !brain.isTaskOpen }
+        let last = try XCTUnwrap(bodies.all.indices.last)
+        XCTAssertFalse(bodies.texts(last).joined().contains("header"))
+        XCTAssertTrue(bodies.texts(last).contains("Instruction: Read the time"))
+    }
+
+    func testCorrectionAfterLongTaskStillHasItsOriginalSubject() async throws {
+        let events = Collector()
+        var options = LiveOptions()
+        options.settle = 0
+        let work = Array(repeating: ["scroll 100 60 down 10"], count: 8)
+        let (brain, bodies) = brain(lines: work + [["done"], ["done"]], frames: FakeFrames(makeFrame(id: 1)),
+                                    events: events, options: options)
+        defer { brain.shutdown() }
+        brain.submit("Make the header in the editor orange")
+        _ = await waitUntil(5) { !brain.isTaskOpen }
+        brain.submit("Actually make it blue")
+        _ = await waitUntil { !brain.isTaskOpen }
+        let last = try XCTUnwrap(bodies.all.indices.last)
+        let text = bodies.texts(last).joined(separator: "\n")
+        XCTAssertTrue(text.contains("Make the header in the editor orange"), text)
+        XCTAssertTrue(text.contains("Actually make it blue"))
+        XCTAssertTrue(text.contains("reference only"))
+        XCTAssertNil(bodies.notes(last))
+    }
+
     func testTheNextTaskStillKnowsTheAnswer() async {
         let events = Collector()
         let (brain, bodies) = brain(lines: [["answer One\\nTwo"], ["answer Because"]], frames: FakeFrames(makeFrame(id: 1)), events: events)

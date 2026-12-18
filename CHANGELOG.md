@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Quick spoken and typed corrections keep the original request, the current task’s visual context and a record of actions already sent. A follow-up after completion can refer to the previous request even after a long edit. Stop clears that context.
+
 ### Changed
 
 - The app is now called Open Voice Cursor and the repository is `voice-cursor/open-voice-cursor`. It was developed as SkySteer; the bundle ID, executable name, Swift modules and the `~/Library/Logs/SkySteer` folder keep the old name, so existing permissions, saved keys and logs carry over.

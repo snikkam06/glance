@@ -537,6 +537,62 @@ import SkySteerCore
         XCTAssertTrue(model.lastInput.contains("Instruction: Open the report"))
     }
 
+    func testTypedCorrectionBeforeFocusReturnsKeepsBothSends() async {
+        let run = LiveBrainRun(brain: brain, bridge: bridge, screen: LiveScreen(onFailure: {}), takeover: nil)
+        run.submit("Make the badge orange")
+        run.submit("Actually make it blue")
+        await until { self.model.calls > 0 && !self.brain.isTaskOpen }
+        XCTAssertEqual(model.calls, 1)
+        XCTAssertTrue(model.lastInput.contains("Instruction: Make the badge orange\nNew words from the user: Actually make it blue"),
+                      model.lastInput)
+        await run.shutdown()
+    }
+
+    func testStopBetweenRapidSendsClearsTheOldSubject() async {
+        let run = LiveBrainRun(brain: brain, bridge: bridge, screen: LiveScreen(onFailure: {}), takeover: nil)
+        run.submit("Make the badge orange")
+        run.stop()
+        run.submit("Open the calendar")
+        await until { self.model.calls > 0 && !self.brain.isTaskOpen }
+        XCTAssertEqual(model.lastInput, "Instruction: Open the calendar")
+        await run.shutdown()
+    }
+
+    func testEscapeBeforeTwoAcceptedFinalsReachMainQueueDiscardsBoth() async throws {
+        for text in ["Make the badge orange", "Actually make it blue"] {
+            let sentence = try XCTUnwrap(bridge.holdForSpeech())
+            XCTAssertTrue(bridge.submit(text, stillSpeaking: false, ticket: sentence))
+        }
+        bridge.stop(Rejection.takeoverEscape.rawValue)
+        deliver()
+        brain.submit("Open the calendar")
+        await until { self.model.calls > 0 && !self.brain.isTaskOpen }
+        XCTAssertEqual(model.lastInput, "Instruction: Open the calendar")
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testRapidCorrectionRetainsAcceptedSpeechBeforeMainQueueCatchesUp() async throws {
+        for finishBeforeDelivery in [false, true] {
+            start()
+            model.script = [["done"]]
+            let first = try XCTUnwrap(bridge.holdForSpeech())
+            XCTAssertTrue(bridge.submit("Make the selected badge orange", stillSpeaking: false, ticket: first))
+            let second = try XCTUnwrap(bridge.holdForSpeech())
+            if !finishBeforeDelivery {
+                deliver()
+                await pause(25)
+                XCTAssertEqual(model.calls, 0, "Wait for the correction before doing anything")
+            }
+            XCTAssertTrue(bridge.submit("Actually make it blue", stillSpeaking: false, ticket: second))
+            deliver()
+            await until { self.model.calls > 0 && !self.brain.isTaskOpen }
+            XCTAssertEqual(model.calls, 1)
+            XCTAssertTrue(model.lastInput.contains("Instruction: Make the selected badge orange"), model.lastInput)
+            XCTAssertTrue(model.lastInput.contains("New words from the user: Actually make it blue"), model.lastInput)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
+    }
+
     func testAWholeSentenceCountsAlsoAfterAPause() async throws {
         model.script = [["wait 3000", "click 100 60"], ["done"]]
         let sentence = try XCTUnwrap(bridge.holdForSpeech())

@@ -110,6 +110,8 @@ public struct Sent: Sendable {
     /// A task that ended before it was finished, kept so that it can go on with what it has already done. It stays the
     /// truth until a request has used it, also when newer words have opened a task that is still waiting to begin.
     private var interrupted: (ledger: Ledger, reason: String)?
+    /// Only the task field suspends an edit to collect more words. A takeover starts with a fresh screen.
+    private var typingScreens: EarlierScreens?
     /// The part of the screen the model asked to see closely, for the next request.
     private var closeUp: CGRect?
     /// The picture a turn ended on with a scroll, to tell the model when the next one shows the same.
@@ -176,9 +178,11 @@ public struct Sent: Sendable {
         let flight = flights[ticket] ?? newFlight(ticket)
         flights[ticket] = flight
         let options = options, socket = socket, key = key, read = reader
+        let subject = (taskOpen ? ledger : interrupted?.ledger)?.subject
         flight.update(text, revision: revision) { words, frame in
             guard options.provider == .openAI, !Task.isCancelled else { return nil }
-            var request = LiveRequest(options: options, history: [["role": "user", "content": words]], frame: frame, chain: nil)
+            let context = subject.map { "Task being updated (reference only): \($0)\n" } ?? ""
+            var request = LiveRequest(options: options, history: [["role": "user", "content": context + words]], frame: frame, chain: nil)
             request.planningOnly = true
             var observation: String?
             let line: (String) -> Void = { if observation == nil { observation = String($0.prefix(280)) } }
@@ -196,9 +200,16 @@ public struct Sent: Sendable {
     public func hearVoice(_ text: String, ticket: Int, original: Int?, enabled: Bool) {
         let flight = original.flatMap { flights.removeValue(forKey: $0) }
         flight?.cancel()
-        guard gate.isCurrent(ticket) else { return }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // A second utterance can start after the bridge accepted the first final but before
+        // this callback ran. Preserve the words and receipts, never the old permission to act.
+        guard gate.accept(ticket) else {
+            if let flight, !flight.sent.isEmpty { finalFlights[ticket] = flight }
+            return hearEarlier(text: text, ticket: ticket)
+        }
         if enabled || flight != nil { finalFlights[ticket] = flight ?? newFlight(ticket) }
-        hear(text: text, ticket: ticket)
+        enqueue(text, ticket: ticket, sent: nil)
     }
 
     public func hearEarlierVoice(_ text: String, ticket: Int) {
@@ -248,7 +259,14 @@ public struct Sent: Sendable {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let ticket = ticket ?? gate.advance()
-        guard gate.accept(ticket) else { return }
+        guard gate.accept(ticket) else {
+            if let sent { hearEarlier(text: text, ticket: ticket, sent: sent) }
+            return
+        }
+        enqueue(text, ticket: ticket, sent: sent)
+    }
+
+    private func enqueue(_ text: String, ticket: Int, sent: Sent?) {
         let words = Words(utterance: ticket, text: text, at: nowMs(), sent: sent)
         log?.write("text_submitted", at: words.at, ["utterance": ticket])
         speaking = false
@@ -271,9 +289,15 @@ public struct Sent: Sendable {
     public func hearEarlier(text raw: String, ticket: Int, sent: Sent? = nil) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if gate.isDiscarded(ticket) { return logDropped(sent, .superseded) }
-        // What interrupted it had no words and is over, so no others will start these.
-        if let next = gate.ticketForEarlierWords() { return hear(text: text, ticket: next, sent: sent) }
+        switch gate.earlierWords(ticket) {
+        case .discarded:
+            finalFlights[ticket] = nil
+            return logDropped(sent, .superseded)
+        case .resume(let next):
+            finalFlights[next] = finalFlights.removeValue(forKey: ticket)
+            return enqueue(text, ticket: next, sent: sent)
+        case .waiting: break
+        }
         log?.write("text_submitted", ["utterance": ticket])
         heardAt = max(heardAt, ticket)
         pending.append(Words(utterance: ticket, text: text, at: nowMs(), sent: sent))
@@ -292,7 +316,9 @@ public struct Sent: Sendable {
         guard let ticket = gate.replaceSpeech(held: true) else { return gate.ticket }
         discardFlights()
         socket?.open()
-        pending = []
+        // An earlier explicit Send may still be waiting for focus. A second Send can
+        // amend it, while an unfinished voice transcript is still superseded.
+        pending.removeAll { $0.sent == nil || gate.wasStopped(since: $0.utterance) }
         holdForSpeech(ticket: ticket)
         return ticket
     }
@@ -355,6 +381,16 @@ public struct Sent: Sendable {
         fields["verified"] = ledger.count(.verified)
         fields["not_done"] = ledger.count(.queued, .refused, .cancelled)
         taskLog?.write("task_ended", fields)
+        // A few turns of commands and results can crowd the original request out of the
+        // next task's text window. Preserve the subject, without carrying pictures or notes.
+        if outcome == "finished" || outcome == "no_action", let original = ledger.instructions.first {
+            history = Array(history.suffix(11))
+            var end = "Previous task ended. Its history is for reference only. Do not resume it or repeat its actions."
+            if !history.contains(where: { $0["content"] as? String == "Instruction: " + original }), let subject = ledger.subject {
+                end += "\nPrevious request: " + subject
+            }
+            history.append(["role": "user", "content": end])
+        }
     }
 
     /// The user started speaking, or went on after a short pause. The current command and stream are dropped
@@ -399,6 +435,8 @@ public struct Sent: Sendable {
     public func stopTask(_ reason: Rejection = .cancelled, advance: Bool = true, ticket: Int? = nil) {
         if let ticket, heardAt > ticket, reason != .listeningLost { return }
         if advance { gate.advance(stop: true) }
+        if reason != .typing { typingScreens = nil }
+        if !reason.isPause { history.removeAll() }
         discardFlights()
         // Words that came in after an earlier stop and have no task yet.
         if stopRequested { pending.forEach { logDropped($0.sent, reason) } }
@@ -420,6 +458,7 @@ public struct Sent: Sendable {
                 recorder?.record("words_added", task: taskCount, Self.recorded(words))
             }
         }
+        if reason == .typing { typingScreens = earlierScreens }
         keep(reason.isPause || reason == .listeningLost ? reason.text : nil)
         stopRequested = true
         replan("stop")
@@ -601,7 +640,8 @@ public struct Sent: Sendable {
         emptyReplies = 0
         executor.forgetClick()
         (acted, refusal, unseen, closeUp, verifying, scrolledFrom) = (false, nil, [], nil, false, nil)
-        (earlierScreens, idleSwitches) = (EarlierScreens(), 0)
+        (earlierScreens, idleSwitches) = (typingScreens ?? EarlierScreens(), 0)
+        typingScreens = nil
         // Its pictures go with the task.
         defer { earlierScreens = EarlierScreens() }
         posted = ledger.hasSent
@@ -719,7 +759,7 @@ public struct Sent: Sendable {
             }
         }
         if stopRequested {
-            if interrupted == nil { history.append(["role": "user", "content": "The user stopped this task. Do not continue it."]) }
+            if interrupted == nil { history.removeAll() }
         } else if pending.isEmpty {
             keep(Rejection.maxTurns.text)
             end(run, LabEvent(.failed, run: run, reason: .maxTurns, note: Rejection.maxTurns.text))
@@ -818,8 +858,15 @@ public struct Sent: Sendable {
                 + "Commands that were not done are gone. The user may have changed things since, so only the new image counts. "
                 + "Never repeat what was sent unless the image shows that it is needed."])
         }
-        // New words start from what is on the screen now, not from pictures taken for the old ones.
-        if !pending.isEmpty { (earlierScreens, idleSwitches) = (EarlierScreens(), 0) }
+        // A palette or menu may now cover the selection the user meant. Keep the task's
+        // read-only visual history but discard any pending crop or plan for the old request.
+        if !pending.isEmpty {
+            (closeUp, scrolledFrom, idleSwitches) = (nil, nil, 0)
+            if !first, let subject = ledger.subject {
+                history.append(["role": "user", "content": "Task being updated: " + subject
+                    + "\nUse the same subject for a correction. The newest words override conflicting details."])
+            }
+        }
         for (index, words) in pending.enumerated() {
             let continues = words.isContinue
             verifying = false

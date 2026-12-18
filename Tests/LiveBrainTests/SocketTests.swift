@@ -190,6 +190,49 @@ import SkySteerCore
         XCTAssertEqual(single?.pictures, 2)
     }
 
+    func testOpeningTheTaskFieldRetainsTheSelectionForATypedCorrection() async throws {
+        let brain = try start { request, _ in
+            guard request.number == 1 else { return request.answer(["done"]) }
+            request.begin()
+            request.say("click 100 60\n")
+        }
+        defer { brain.shutdown() }
+        brain.submit("Make this shape orange")
+        _ = await waitUntil { self.sink.actions.count == 1 }
+        brain.stopTask(.typing)
+        _ = await waitUntil { brain.canContinue }
+        frames.latest = makeFrame(id: 2, signature: [UInt8](repeating: 60, count: 2560))
+        await run(brain, "Actually make it blue")
+        let correction = try XCTUnwrap(server.requests.last)
+        XCTAssertEqual(correction.pictures, 2)
+        XCTAssertTrue(correction.text.contains("Make this shape orange"))
+        XCTAssertTrue(correction.text.contains("New words from the user: Actually make it blue"))
+        XCTAssertEqual(sink.actions.count, 1)
+        await run(brain, "What time is it?")
+        XCTAssertEqual(server.requests.last?.pictures, 1, "The next task has no pictures from the edit")
+    }
+
+    func testCorrectionKeepsVisualReferenceButReplansOnTheCurrentScreen() async throws {
+        frames.latest = makeFrame(id: 1, signature: [UInt8](repeating: 40, count: 2560))
+        let brain = try start { request, _ in
+            guard request.number == 1 else { return request.answer(["done"]) }
+            request.begin()
+            request.say("click 100 60\n")
+        }
+        defer { brain.shutdown() }
+        brain.submit("Make this shape orange")
+        _ = await waitUntil { self.sink.actions.count == 1 }
+        frames.latest = makeFrame(id: 2, signature: [UInt8](repeating: 90, count: 2560))
+        brain.submit("Actually make it blue")
+        _ = await waitUntil { self.events.saidDone() }
+        let request = try XCTUnwrap(server.requests.last)
+        XCTAssertEqual(request.pictures, 2)
+        XCTAssertNil(request.body["previous_response_id"])
+        XCTAssertTrue(request.text.contains("Make this shape orange"))
+        XCTAssertTrue(request.text.contains("Actually make it blue"))
+        XCTAssertEqual(sink.actions.count, 1)
+    }
+
     /// Speech that began on another thread voids the turn, even when the rest of its reply arrives before the brain hears of it.
     func testSpeechThatBeganDuringTheEndOfARefusedReplyLeavesNoChain() async throws {
         let brain = try start { request, _ in

@@ -62,10 +62,18 @@ public final class LiveGate: @unchecked Sendable {
         }
     }
 
-    /// A ticket for words from before a hold that ended without any. Nil while the user speaks, or when the newest step
-    /// has words of its own.
-    func ticketForEarlierWords() -> Int? {
-        lock.withLock { closed || speaking || accepted == epoch ? nil : step(held: false, stop: false) }
+    enum EarlierWords { case discarded, waiting, resume(Int) }
+
+    /// Decide under one lock so a concurrent Stop cannot fall between checking the old
+    /// sentence and giving it a new ticket after a hold that ended without words.
+    func earlierWords(_ ticket: Int) -> EarlierWords {
+        lock.withLock {
+            guard !closed, ticket >= max(lastStop, lastDiscard) else { return .discarded }
+            guard !speaking, accepted != epoch else { return .waiting }
+            let next = step(held: false, stop: false)
+            accepted = next
+            return .resume(next)
+        }
     }
 
     /// The task of `run` is over. Words taken since then are still on their way and stay interruptible.

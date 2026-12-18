@@ -6,8 +6,8 @@ import SkySteerCore
 
 /// Connects the takeover monitor and voice input to the live brain. Both call in from their own threads,
 /// so every call first advances the brain's gate under its lock, which voids older posts at once, and then
-/// hands the rest to the brain on the main actor. Words are tied to the ticket taken here; when anything
-/// newer has happened by the time they arrive, the brain drops them.
+/// hands the rest to the brain on the main actor. Another sentence can supersede input without
+/// erasing earlier words. Stop, takeover and explicit replacement discard the old words too.
 final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
     let gate: LiveGate
     private let lock = NSLock()
@@ -131,7 +131,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
     private var closing: Task<Void, Never>?
     private var closed = false
     /// Typed words that are still waiting for the keyboard to be back with the user's app.
-    private var sending = 0
+    private var waitingForFocus: (ticket: Int, text: String, at: Double)?
 
     typealias MakeVoice = @MainActor (any SpeechTarget, String, @escaping @Sendable (VoiceStatus) -> Void) -> VoiceInput
 
@@ -224,18 +224,23 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         guard !closed else { return }
         // Talk stays as the user left it. What was said before is void by its ticket, also when its end arrives later.
         // Old actions stop here, and a stop or takeover from now on also drops these words.
+        if let prior = waitingForFocus, brain.gate.isCurrent(prior.ticket) {
+            // Both sends count even if focus has not yet returned after the first one.
+            let sent = Sent(at: prior.at, waitMs: nowMs() - prior.at, focusReady: false)
+            brain.hearEarlier(text: prior.text, ticket: prior.ticket, sent: sent)
+        }
         let ticket = brain.holdForTyping()
+        waitingForFocus = (ticket, text, sentAt)
         // The first look has to see the app the user means, with the keyboard back in it.
         let start = nowMs()
-        let focus = Task { await brain.waitForFocus(sentAt: start, ticket: ticket) }
-        sending += 1
         Task {
-            let ready = await focus.value
-            sending -= 1
+            let ready = await brain.waitForFocus(sentAt: start, ticket: ticket)
+            guard waitingForFocus?.ticket == ticket else { return }
+            waitingForFocus = nil
             let sent = Sent(at: sentAt, waitMs: nowMs() - sentAt, focusReady: ready)
             guard !closed else { return brain.logDropped(sent, .cancelled) }
             guard let next = brain.gate.advance(from: ticket, accept: true) else {
-                // Newer typed words speak for themselves; a stop has to be shown.
+                // A stop has to be shown.
                 if brain.gate.wasStopped(since: ticket) { brain.reportDropped(bridge.lastStop, sent: sent) }
                 // The user pressed Talk right after Send and is already speaking: both count.
                 else { brain.hearEarlier(text: text, ticket: ticket, sent: sent) }
@@ -249,7 +254,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
     func openConnection() { if !closed { brain.openConnection() } }
     func pauseForTyping() { if brain.isTaskOpen { end(.typing) } }
     /// Words just sent go on with the paused task themselves.
-    func continueTask() { if !closed, sending == 0 { brain.continueTask() } }
+    func continueTask() { if !closed, waitingForFocus == nil { brain.continueTask() } }
 
     private func end(_ reason: Rejection) {
         bridge.note(reason)

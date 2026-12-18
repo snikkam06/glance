@@ -71,13 +71,24 @@ struct Ledger {
 
     var hasSent: Bool { count(.sent, .partial, .verified) > 0 }
 
+    /// Keep the original subject through a series of short corrections and history compaction.
+    private var relevantInstructions: [String] {
+        instructions.count <= 6 ? instructions : [instructions[0]] + instructions.suffix(5)
+    }
+
+    /// A short text reminder, never a second executable request.
+    var subject: String? {
+        guard !instructions.isEmpty else { return nil }
+        return relevantInstructions.map { String($0.prefix(320)) }.joined(separator: "\nThen: ")
+    }
+
     /// For the model: the words so far and the latest steps. Short on purpose; the new picture says the rest.
     var summary: String {
         func list(_ states: [ActionRecord.State]) -> String {
             let found = actions.filter { states.contains($0.state) }.suffix(20).map { "#\($0.id) \($0.name)\($0.state == .partial ? " (partly)" : "")" }
             return found.isEmpty ? "nothing" : found.joined(separator: ", ")
         }
-        return "Instruction: " + instructions.suffix(6).joined(separator: "\nThen: ")
+        return "Instruction: " + relevantInstructions.joined(separator: "\nThen: ")
             + "\nSent to the Mac: " + list([.sent, .partial, .verified]) + ". Not done: " + list([.queued, .refused, .cancelled]) + "."
     }
 }
