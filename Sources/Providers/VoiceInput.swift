@@ -88,12 +88,12 @@ public struct VoiceOptions: Sendable {
 public final class VoiceInput: Sendable {
     private let controller: VoiceController
 
-    /// The microphone and OpenAI transcription, driving any target.
+    /// The microphone and on-device transcription, driving any target.
     public convenience init(target: any SpeechTarget, apiKey: String, options: VoiceOptions = .init(),
                             onStatus: @escaping @Sendable (VoiceStatus) -> Void,
                             onLevel: @escaping @Sendable (Double) -> Void = { _ in }) {
         self.init(target: target, options: options, audio: Microphone(),
-                  connect: { try OpenAITranscriptionSocket(apiKey: apiKey, endpoint: options.endpoint) },
+                  connect: { try LocalSpeech() },
                   onStatus: onStatus, onLevel: onLevel)
     }
 

@@ -229,7 +229,8 @@ final class MacTests: XCTestCase {
     }
 
     @MainActor func testSettingsLinksArePermissionSpecific() {
-        let urls = Access.allCases.map { Permissions.settingsURL(for: $0).absoluteString }
+        let urls = Access.allCases.map { Permissions.settingsURL(for: $0, microphoneGranted: false).absoluteString }
+        XCTAssertEqual(Permissions.settingsURL(for: .microphone, microphoneGranted: true).query, "Privacy_SpeechRecognition")
         XCTAssertEqual(Set(urls).count, 3)
         XCTAssertEqual(urls.compactMap { URL(string: $0)?.query },
                        ["Privacy_ScreenCapture", "Privacy_Accessibility", "Privacy_Microphone"])

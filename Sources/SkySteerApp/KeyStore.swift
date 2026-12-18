@@ -3,9 +3,14 @@ import Security
 
 /// The pasted OpenAI key in the login Keychain, so it outlives a restart. Readable only while the Mac is unlocked and
 /// never synced to other devices. Only Forget Key removes it. Never logged.
-enum KeyStore {
-    private static let service = "io.github.withalignai.skysteer"
-    private static let account = "OpenAI API key"
+enum KeyStore: CredentialStore { static let account = "OpenAI API key" }
+enum PlanStore: CredentialStore { static let account = "ChatGPT subscription" }
+
+protocol CredentialStore { static var account: String { get } }
+
+extension CredentialStore {
+    private static var service: String { "io.github.snikkam06.openvoicecursor" }
+
 
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
@@ -31,7 +36,7 @@ enum KeyStore {
         var item = query
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        item[kSecAttrLabel as String] = "Open Voice Cursor OpenAI API key"
+        item[kSecAttrLabel as String] = "Open Voice Cursor " + account
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 

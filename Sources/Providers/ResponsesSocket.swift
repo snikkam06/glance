@@ -22,7 +22,7 @@ public final class ResponsesSocket: NSObject, ResponsesChannel, URLSessionWebSoc
         try OpenAITranscriptionSocket.validate(endpoint)
         super.init()
         var request = URLRequest(url: endpoint)
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + (try PlanAccess.shared.bearer(key, url: endpoint)), forHTTPHeaderField: "Authorization")
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false

@@ -73,9 +73,93 @@ import SkySteerCore
         recording.isOn = isRecording
     }
 
-    /// The OpenAI key saved after an earlier Check Model, once at launch when OpenAI is selected.
-    /// Never touches the Keychain when Local is selected. A key typed since then wins.
+    @Published var accountBusy = false
+    @Published var catalog: [PlanModel] = []
+    private var renewal: Task<Void,Never>?
+
+    func restoreAccess() {
+        guard UserDefaults.standard.string(forKey:"billing") != "key" else { return loadSavedKey() }
+        draft.plan = true
+        guard draft.provider == .openAI else { return }
+        if backend.savedEffort == nil && draft.model == OpenAIModel.terra.id { draft.effort = .noReasoning }
+        if let saved = PlanStore.load(), let data = Data(base64Encoded:saved),
+           let session = try? JSONDecoder().decode(PlanAuth.Session.self,from:data) {
+            Task { await connectPlan(saved:session) }
+        }
+    }
+
+    func usePlan(_ selected: Bool) {
+        guard selected != draft.plan, !accountBusy else { return }
+        UserDefaults.standard.set(selected ? "plan" : "key",forKey:"billing")
+        disconnectPlan(forget:false)
+        draft.plan = selected
+        if selected { restoreAccess() } else { loadSavedKey() }
+    }
+
+    func disconnectPlan(forget: Bool = true) {
+        renewal?.cancel()
+        catalog = []
+        draft.connected = false
+        PlanAccess.shared.replace(nil)
+        if forget { PlanStore.delete() }
+    }
+
+    func connectPlan(saved: PlanAuth.Session? = nil) async {
+        guard draft.plan, !accountBusy else { return }
+        accountBusy = true
+        defer { accountBusy = false }
+        let defaults = UserDefaults.standard
+        let host = defaults.string(forKey:"planHost") ?? "urn:uuid:" + UUID().uuidString.lowercased()
+        defaults.set(host,forKey:"planHost")
+        do {
+            var session: PlanAuth.Session
+            if let saved {
+                session = saved
+                if saved.expiry.timeIntervalSinceNow < 120 { session = try await PlanAuth.refresh(saved) }
+            } else {
+                session = try await PlanAuth.login(host:host,client:defaults.string(forKey:"planClient"),
+                                                   subject:defaults.string(forKey:"planSubject"))
+            }
+            try keep(session)
+            defaults.set(session.client,forKey:"planClient")
+            defaults.set(session.subject,forKey:"planSubject")
+            catalog = try await PlanAuth.models(session)
+            if !catalog.contains(where:{ $0.slug == draft.model }) { draft.model = catalog[0].slug }
+            draft.connected = true
+            notice = nil
+        } catch {
+            disconnectPlan(forget:false)
+            notice = error.localizedDescription
+        }
+    }
+
+    private func keep(_ session: PlanAuth.Session) throws {
+        guard PlanStore.save(try JSONEncoder().encode(session).base64EncodedString()) else { throw PlanError.storage }
+        PlanAccess.shared.replace(session.access, until:session.expiry)
+        renewal = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for:.seconds(max(5,session.expiry.timeIntervalSinceNow - 120)))
+                    let next = try await PlanAuth.refresh(session)
+                    guard !Task.isCancelled else { return }
+                    try self?.keep(next)
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if session.expiry.timeIntervalSinceNow > 20 {
+                        try? await Task.sleep(for:.seconds(10))
+                        continue
+                    }
+                    self?.disconnectPlan(forget:false)
+                    self?.notice = "ChatGPT session expired. Reconnect in Settings."
+                    return
+                }
+            }
+        }
+    }
+
     func loadSavedKey() {
+        guard !draft.plan else { return }
         guard draft.provider == .openAI, draft.key.isEmpty, let saved = backend.savedKey() else { return }
         draft.key = saved
     }
@@ -137,7 +221,7 @@ import SkySteerCore
         attempt += 1
         // The check does not use the effort, so its result still counts and is not paid for twice. One under way is dropped.
         let effortOnly = draft.provider == .openAI && old.provider == .openAI
-            && draft.key == old.key && draft.model == old.model
+            && draft.plan == old.plan && draft.connected == old.connected && draft.key == old.key && draft.model == old.model
         if !effortOnly || vision == .checking {
             visionTask?.cancel()
             visionTask = nil
@@ -148,7 +232,9 @@ import SkySteerCore
             notice = (effortOnly ? "The reasoning effort changed" : "The model settings changed") + ", so the session ended. "
                 + (vision == .passed ? "Choose Start Now to go on." : "Press Check Model, then Start Now.")
         }
-        if old.provider != .openAI && draft.provider == .openAI { loadSavedKey() }
+        if old.provider != .openAI && draft.provider == .openAI {
+            if draft.plan && !draft.connected { restoreAccess() } else { loadSavedKey() }
+        }
     }
 
     /// Changing the effort would throw away a check or a start that is under way, which may have cost money already.
@@ -196,7 +282,7 @@ import SkySteerCore
                     backend.savedLocalCoordinates = detected.rawValue
                 }
                 // Only a pasted OpenAI key that works is kept; one from the launch environment stays there.
-                if config.provider.requiresKey {
+                if config.provider.requiresKey && !draft.plan {
                     let typed = draft.key.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !typed.isEmpty, typed == config.apiKey { backend.saveKey(typed) }
                 }
@@ -377,7 +463,7 @@ import SkySteerCore
             return
         }
         guard let key = draft.resolvedKey(environment: backend.environment) else {
-            notice = "Talk sends audio to api.openai.com and needs OPENAI_API_KEY. You can still type."
+            notice = "Connect your model first. You can still type."
             return
         }
         let session = attempt

@@ -65,7 +65,7 @@ public struct OpenAIResponsesClient: ModelClient {
             throw ProviderError.invalidConfig("The provider endpoint URL is not valid.")
         }
         var r = try jsonRequest(url, body: payload, timeout: config.provider.requestTimeout)
-        if !apiKey.isEmpty { r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        if !apiKey.isEmpty { r.setValue("Bearer " + (try PlanAccess.shared.bearer(apiKey, url: url)), forHTTPHeaderField: "Authorization") }
         return r
     }
 
@@ -88,6 +88,7 @@ public struct OpenAIResponsesClient: ModelClient {
                 ],
             ] as [String: Any]],
         ]
+        if apiKey == PlanAccess.reference { body.removeValue(forKey: "max_output_tokens") }
         if !TierMemory.isUnsupported(tierKey) { body["service_tier"] = "fast" }
         return body
     }

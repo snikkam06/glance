@@ -94,7 +94,7 @@ enum LiveAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = options.provider.requestTimeout
-        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + (try PlanAccess.shared.bearer(key, url: url)), forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request

@@ -1,3 +1,5 @@
+> **ChatGPT and local voice fork** — Build this branch from source. Download links and benchmark results below refer to the upstream release. Allow Microphone and Speech Recognition for on-device dictation. If recognition is unavailable, use typing. ChatGPT requires a supported plan and consent to share usage. Choose API key only for separately billed usage. On a fresh install Terra starts at **none** for speed. Raise effort for harder tasks.
+
 <p align="center">
   <img src="docs/assets/icon.png" width="80" height="80" alt="">
 </p>
@@ -20,7 +22,7 @@
 
 - **Fastest open-source agent we tested.** 912 ms median between clicks in our Speed Grid test, all ten targets hit. Skydive’s closed model took 704 ms.
 - **Beat Skydive to 256 in our 2048 demo:** 28.3 s against 82.5 s.
-- **Free and open source.** A native Swift menu-bar app, MIT licensed. Bring your own OpenAI key. No account, backend or telemetry.
+- **Free and open source.** A native Swift menu-bar app, MIT licensed. Use ChatGPT or an API key.
 
 <p>
   <a href="https://www.voicecursor.ai/"><img alt="Made by Voice Cursor" src="https://img.shields.io/badge/Made_by-Voice_Cursor-111111?logo=data%3Aimage%2Fpng%3Bbase64%2CiVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAYAAAByDd%2BUAAAABGdBTUEAALGPC%2FxhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAARGVYSWZNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAAAcoAMABAAAAAEAAAAcAAAAAGS99KIAAAHLaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIiB4OnhtcHRrPSJYTVAgQ29yZSA2LjAuMCI%2BCiAgIDxyZGY6UkRGIHhtbG5zOnJkZj0iaHR0cDovL3d3dy53My5vcmcvMTk5OS8wMi8yMi1yZGYtc3ludGF4LW5zIyI%2BCiAgICAgIDxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiCiAgICAgICAgICAgIHhtbG5zOmV4aWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vZXhpZi8xLjAvIj4KICAgICAgICAgPGV4aWY6Q29sb3JTcGFjZT4xPC9leGlmOkNvbG9yU3BhY2U%2BCiAgICAgICAgIDxleGlmOlBpeGVsWERpbWVuc2lvbj4yNTY8L2V4aWY6UGl4ZWxYRGltZW5zaW9uPgogICAgICAgICA8ZXhpZjpQaXhlbFlEaW1lbnNpb24%2BMjU2PC9leGlmOlBpeGVsWURpbWVuc2lvbj4KICAgICAgPC9yZGY6RGVzY3JpcHRpb24%2BCiAgIDwvcmRmOlJERj4KPC94OnhtcG1ldGE%2BCuYattQAAAOSSURBVEgNzVZNbxRHEH09MzveCAnLfMgCX9iccCDCh0jABSTORCGCfwBXcoBTEpKgKEquwDUKEpyNxBUkPuMbkZwIcwLBxZJt4Qv4Y3fnq%2FNer6cZ1mMw0QqlpN6p6ql%2Br6q6uneAjyzmA%2Fje52s3g1ULEsfx%2FgI4AZgJY7AD1nxCsJBjI1Dh5DC2bS0W6fZ3ANxMkmSmP4h%2BQhPF8XcG5ls6bul3%2FkB7xcL%2BliXJr1znA1XUXkj2Pcl%2B4UTsJ%2F%2B7EhPrWBCGaZHnf5YwPkOWcZ%2BF%2BYsvmuXLAT07BvYLlveJ8FjqnhQITlIbNJnAm%2BwHYTvxhAHsgXJy0M8AxmN7QqtuXJM8z5EmXRQFY3uPWLalfNM03dCziu0J2fqunEWRo9Vq4ezZb7BtZMSRijjLMg%2BogDRE1mhEOH36DA4fOgQ2h%2Fd5S1nDrs6ZRtx81IiH1L72woUfiGXtyVOnnD2ybbtttT61UdRwY9fuMasBY%2By%2B%2FZ%2FbTqdtJycn6WusMKJG7J7Se6P5iLiuQd9kWKE3gXElCoPeqbn404%2B4ffsWdo%2BNIQxDXL92zQ12NoIgwMrKKjNm%2BXlLqBrNZtNlX4H0ai1hnnEP0wQ5yysZHR3F8PAwhrduBSPGzp073IiHmo5A%2B5dl3ENbYGJiAvfu3sGXx48jI0a%2F1BOSKElS3zTdbhedTocBqIksddldqrxLOHjG%2FB639uzB%2BN69GP9svDbLqD8C2cpQIEXRu5HUMLIFrqHsJaVdJVRJu%2FQVRp3UE%2BYZlJU6VlJ2aXktqUNL6c%2Fw%2BYvnmJ6exsyTGW5puaL0BjYgZJSOsJfh7Ows5ubm8Or1a9dMsiUpM5HIN9WxMQEeP57BVye%2BdnPsVve%2B%2BlNLKADL0qhUkkuXr%2BCPq1exsLBAy%2BLc%2BfN89jpZ5VYFSl91rdbXZScs%2F28RhtEZ2mOGUc7Pz%2BPps2eYmppip2n%2FUiwtLbkjIKDV1VW0222EUYTl5WUo4%2Fv37mNxcZFJ8iJbV0ozW%2BTZ7yL0RW4MDT1g8Ec0qT2iA1SS9Yvl8bboajM8sxEDqBWDh2m3e1TvvIfhP3Vvx5g2D7fGZkVn810i7PK9P4cF7D%2Fl5KCfVWxPSOUGiTqDJhPmGraD9nXjvr3k5wA31RwbJCmvios8PkrGiSeUxb%2BXKX2DkPQgzfWHyC3Z9I8%2Bon5e%2B4jyi3yX%2BhkqH%2FMzscrbr9cGV3Eqm7wy9T9Q%2FwVpt9rD9mRRoQAAAABJRU5ErkJggg%3D%3D"></a>
@@ -71,7 +73,7 @@ Open Voice Cursor is an open-source macOS menu-bar app written in Swift. It uses
 
 1. [Download Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor/releases/latest), open the disk image and drag the app to Applications.
 2. Open the app and allow **Screen Recording** and **Accessibility**.
-3. Paste your OpenAI API key. Pick **GPT-6.1 Terra** (default), **GPT-6.2 Sol** or **GPT-6.3 Astra**, then choose **Check Model**.
+3. Choose **Continue with ChatGPT**, grant plan access, select an available model and choose **Check Model**.
 4. Choose **Start Now** and bring a blank TextEdit document to the front. Hold **Right Command**, say “Type hello in the document” and let go. If macOS asks for microphone access, allow it and try again. You can also use the keyboard button to type the instruction.
 
 ### Build from source
@@ -88,6 +90,6 @@ You need macOS 14+ and Swift 5.10+ (available with Xcode Command Line Tools). Th
 
 Open Voice Cursor controls your Mac without asking before each step. Stay nearby and press **Esc** to pause immediately. It blocks password managers and recognized password fields. It can run terminal commands as you.
 
-Screenshots, instructions and audio go directly to OpenAI under your own key. Logs stay on your Mac. Open Voice Cursor has no backend or telemetry and requires no separate account. [Privacy, cost and safety](docs/privacy-and-safety.md) · [Security policy](SECURITY.md)
+Screenshots and instructions go to your model. Voice recognition runs locally. Logs stay on your Mac. Open Voice Cursor has no backend or telemetry and requires no separate account. [Privacy, cost and safety](docs/privacy-and-safety.md) · [Security policy](SECURITY.md)
 
 [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

@@ -41,7 +41,7 @@ enum Permission: String, CaseIterable, Identifiable {
         switch self {
         case .screen: return "Sees your main display. Allow it first: macOS may reopen Open Voice Cursor."
         case .accessibility: return "Clicks, types, checks targets, and notices Esc and the talk key."
-        case .microphone: return "Optional. Sends what you say to OpenAI."
+        case .microphone: return "Optional. Recognizes speech on this Mac. Allow both prompts."
         }
     }
 }

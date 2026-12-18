@@ -11,7 +11,7 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.withalignai.skysteer</string>
+	<string>io.github.snikkam06.openvoicecursor</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -19,7 +19,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.1.1</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSApplicationCategoryType</key>
@@ -32,8 +32,10 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 WithAlign AI. MIT License.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Open Voice Cursor listens only while you hold the talk key or hands-free is on. Your speech is sent to api.openai.com to be transcribed into a task. Typing a task works without the microphone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+    <string>Turn speech into commands on this Mac. Only the resulting text goes to your model.</string>
+    <key>NSMicrophoneUsageDescription</key>
+	<string>Open Voice Cursor listens only while you hold the talk key or hands-free is on. Audio stays on this Mac. Typing a task works without the microphone.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Open Voice Cursor looks at your main display so the model you connect can find what to click. Screenshots go only to api.openai.com and only while a task runs. If you turn on session recording, copies are also kept on this Mac.</string>
 	<key>NSAccessibilityUsageDescription</key>

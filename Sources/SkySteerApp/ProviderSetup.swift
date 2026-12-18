@@ -26,6 +26,8 @@ struct ProviderDraft: Equatable {
     var provider: ProviderChoice = .openAI
     /// Another OpenAI model starts at `low` again, so it never keeps an effort it does not take, and a higher one is a new choice.
     var model = ProviderDraft.defaultModel { didSet { if model != oldValue { effort = .standard } } }
+    var plan = false
+    var connected = false
     var key = ""
     var effort = ReasoningEffort.standard
     /// Port for `http://127.0.0.1:<port>/v1/chat/completions`.
@@ -65,6 +67,7 @@ struct ProviderDraft: Equatable {
     /// A pasted OpenAI key wins over `OPENAI_API_KEY`. Never reads or returns a key when Local is selected.
     func resolvedKey(environment: [String: String]) -> String? {
         guard provider == .openAI else { return nil }
+        if plan { return connected ? PlanAccess.reference : nil }
         let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if !typed.isEmpty { return typed }
         let stored = environment[Self.environmentName]?.trimmingCharacters(in: .whitespacesAndNewlines)

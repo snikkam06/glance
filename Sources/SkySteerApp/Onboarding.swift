@@ -120,6 +120,7 @@ struct ConnectView: View {
                         Picker("Provider", selection: $model.draft.provider) {
                             ForEach(ProviderChoice.allCases) { Text($0.title).tag($0) }
                         }
+                        .disabled(model.accountBusy)
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .frame(maxWidth: 210, alignment: .leading)
@@ -139,34 +140,59 @@ struct ConnectView: View {
     @ViewBuilder
     private var openAIFields: some View {
         HStack(spacing: Theme.medium) {
-            SecureField("API key", text: $model.draft.key,
-                        prompt: Text(usesEnvironmentKey ? "Using \(ProviderDraft.environmentName)" : "API key, saved in your Keychain once checked")
-                            .foregroundStyle(Theme.textMuted))
-                .textFieldStyle(.plain)
-                .focused($keyFocused)
-                .onAppear { keyFocused = model.draft.key.isEmpty && !usesEnvironmentKey }
-                .modifier(FieldFrame(isFocused: keyFocused))
-            if model.vision != .passed { checkButton }
+            Picker("Billing", selection: Binding(get: { model.draft.plan }, set: model.usePlan)) {
+                Text("ChatGPT").tag(true)
+                Text("API key").tag(false)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 155).disabled(model.accountBusy)
+            if model.draft.plan {
+                if model.draft.connected {
+                    Button("Sign out") { model.disconnectPlan() }
+                    Spacer()
+                } else {
+                    Button(model.accountBusy ? "Connecting…" : "Continue with ChatGPT") {
+                        Task { await model.connectPlan() }
+                    }.disabled(model.accountBusy)
+                }
+            } else {
+                SecureField("API key", text: $model.draft.key,
+                            prompt: Text(usesEnvironmentKey ? "Using \(ProviderDraft.environmentName)" : "API key, saved in your Keychain once checked")
+                                .foregroundStyle(Theme.textMuted))
+                    .textFieldStyle(.plain)
+                    .focused($keyFocused)
+                    .onAppear { keyFocused = model.draft.key.isEmpty && !usesEnvironmentKey }
+                    .modifier(FieldFrame(isFocused: keyFocused))
+            }
+            if model.vision != .passed && (!model.draft.plan || model.draft.connected) { checkButton }
         }
         if case .failed(let problem) = model.vision {
             Label(problem, systemImage: "exclamationmark.triangle.fill")
                 .font(Theme.body).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: Theme.medium) {
-            Text("Model").font(Theme.body).foregroundStyle(Theme.textSecondary)
-            Picker("Model", selection: modelChoice) {
-                ForEach(OpenAIModel.offered) { Text($0.name).tag($0.id) }
-                Divider()
-                Text("Other…").tag(Self.otherModel)
+            if model.draft.plan {
+                if model.draft.connected {
+                    Picker("Model", selection: $model.draft.model) {
+                        ForEach(model.catalog, id: \.slug) { Text($0.display_name).tag($0.slug) }
+                    }
+                } else {
+                    Text("Uses your ChatGPT allowance. Audio stays on this Mac.").font(Theme.caption)
+                }
+            } else {
+                Text("Model").font(Theme.body).foregroundStyle(Theme.textSecondary)
+                Picker("Model", selection: modelChoice) {
+                    ForEach(OpenAIModel.offered) { Text($0.name).tag($0.id) }
+                    Divider()
+                    Text("Other…").tag(Self.otherModel)
+                }
+                .labelsHidden()
+                .fixedSize()
+                if typesModel {
+                    TextField("Model", text: $model.draft.model, prompt: Text("A model that can read images"))
+                        .textFieldStyle(.plain).font(Theme.body)
+                }
+                Spacer(minLength: 0)
+                if !model.draft.key.isEmpty { Button("Forget Key", action: model.forgetKey).buttonStyle(PillButtonStyle()) }
             }
-            .labelsHidden()
-            .fixedSize()
-            if typesModel {
-                TextField("Model", text: $model.draft.model, prompt: Text("A model that can read images"))
-                    .textFieldStyle(.plain).font(Theme.body)
-            }
-            Spacer(minLength: 0)
-            if !model.draft.key.isEmpty { Button("Forget Key", action: model.forgetKey).buttonStyle(PillButtonStyle()) }
         }
         .frame(minHeight: 24)
         .padding(.leading, Theme.small)
@@ -285,6 +311,9 @@ struct ConnectView: View {
     private var footerDisclosure: LocalizedStringKey {
         switch model.draft.provider {
         case .openAI:
+            if model.draft.plan {
+                return "It clicks and types without asking, and can send, delete or buy. **Esc** takes over. Audio stays on this Mac. Screens and text go to OpenAI using your ChatGPT plan."
+            }
             return "It clicks and types without asking, and can send, delete or buy. **Esc** takes over. Your screen and words go to \(ProviderDraft.host), billed to your key."
         case .local:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** takes over. Your screen and words go directly to http://\(model.draft.destinationAddress) on this Mac."
