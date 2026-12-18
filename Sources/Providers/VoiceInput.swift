@@ -27,7 +27,9 @@ public protocol SpeechTarget: AnyObject, Sendable {
     var speechTicket: Int { get }
     /// Speech started. Voids whatever is running and returns the ticket its words belong to. Nil when nothing said counts.
     func holdForSpeech() -> Int?
-    /// The whole sentence. Partial transcripts are only shown; nothing is planned on them.
+    /// A replaceable on-device hypothesis. Never treated as a final instruction.
+    func preview(_ text: String, ticket: Int?)
+    /// The whole sentence.
     @discardableResult func submit(_ text: String, stillSpeaking: Bool, ticket: Int?) -> Bool
     /// Words that began with `ticket` were lost. Whatever runs must not go on by itself, unless something newer has
     /// already replaced them.
@@ -37,6 +39,10 @@ public protocol SpeechTarget: AnyObject, Sendable {
     /// What `heardNothing` let go of goes on, and words have come after all. Holds like `holdForSpeech` and returns the new
     /// ticket. Nil when a stop, typed words or the end of the session have replaced what began with `ticket`.
     func holdAgain(ticket: Int?) -> Int?
+}
+
+public extension SpeechTarget {
+    func preview(_ text: String, ticket: Int?) {}
 }
 
 public struct VoiceOptions: Sendable {
@@ -316,7 +322,11 @@ actor VoiceEngine {
     private let onOver: @Sendable (VoiceEngine, ProviderError?) -> Void
 
     private var socket: (any TranscriptionSocket)?
-    private var outbox: AsyncStream<String>.Continuation?
+    private enum Packet: Sendable {
+        case control(String)
+        case audio(Data, String?)
+    }
+    private var outbox: AsyncStream<Packet>.Continuation?
     private(set) var tasks: [Task<Void, Never>] = []
     private var timer: Task<Void, Never>?
     private(set) var utterances: [Utterance] = []
@@ -328,7 +338,7 @@ actor VoiceEngine {
     /// Hands-free: when it last connected again by itself after a connection was lost, counting the time asleep.
     private var reconnectedAt: TimeInterval?
     /// What waits for the service to be ready, in order.
-    private var backlog: [String] = []
+    private var backlog: [Packet] = []
     private var backlogBytes = 0
     private(set) var ready = false
     private(set) var isEnding = false
@@ -408,12 +418,19 @@ actor VoiceEngine {
         self.socket = socket
         (startedAt, asleepAtStart) = (clock(), asleep())
         (heardAt, pingedAt, expiresAt) = (startedAt, nil, startedAt + options.sessionLength)
-        let (out, continuation) = AsyncStream<String>.makeStream()
+        let (out, continuation) = AsyncStream<Packet>.makeStream()
         outbox = continuation
         // One writer keeps every client event in order without suspending the actor.
         tasks.append(Task { [weak self] in
-            for await text in out {
-                do { try await socket.send(text) } catch {
+            for await packet in out {
+                do {
+                    switch packet {
+                    case .control(let text): try await socket.send(text)
+                    case .audio(let pcm, let item):
+                        if let local = socket as? LocalSpeech { try await local.append(pcm, id: item) }
+                        else { try await socket.send(TranscriptionProtocol.append(pcm)) }
+                    }
+                } catch {
                     await self?.connectionLost(error, on: id)
                     return
                 }
@@ -580,7 +597,7 @@ actor VoiceEngine {
     private func handsFreeTick(_ now: TimeInterval) {
         guard !isOver else { return }
         // Music and the like can keep a sentence open for long. What it held goes on; a stop or new words still count.
-        if let i = openIndex, !utterances[i].isReleased, now - utterances[i].startedAt >= options.releaseAfter {
+        if let i = openIndex, !utterances[i].hasWords, !utterances[i].isReleased, now - utterances[i].startedAt >= options.releaseAfter {
             utterances[i].isReleased = true
             target.heardNothing(ticket: utterances[i].ticket)
         }
@@ -821,8 +838,16 @@ actor VoiceEngine {
     }
 
     private func upload(_ pcm: Data) {
-        if let i = openIndex { utterances[i].audioBytes += pcm.count }
-        post(TranscriptionProtocol.append(pcm))
+        var item: String?
+        if let i = openIndex {
+            utterances[i].audioBytes += pcm.count
+            // Bind before dispatch. A cancelled hold's late callbacks cannot become the next hold.
+            if !continuous, socket is LocalSpeech {
+                if utterances[i].itemID == nil { utterances[i].itemID = UUID().uuidString }
+                item = utterances[i].itemID
+            }
+        }
+        post(.audio(pcm, item))
         guard !ready else { return }
         backlogBytes += pcm.count
         if Double(backlogBytes) > options.maxBacklog * VoiceOptions.bytesPerSecond { fail(.timeout) }
@@ -839,11 +864,12 @@ actor VoiceEngine {
     }
 
     /// Waits for the service to have accepted the session.
-    private func post(_ text: String) { if ready { enqueue(text) } else { backlog.append(text) } }
+    private func post(_ text: String) { post(.control(text)) }
+    private func post(_ packet: Packet) { if ready { outbox?.yield(packet) } else { backlog.append(packet) } }
 
     private func enqueue(_ text: String) {
         guard !isOver else { return }
-        outbox?.yield(text)
+        outbox?.yield(.control(text))
     }
 
     // MARK: Server events
@@ -866,7 +892,7 @@ actor VoiceEngine {
                 return
             }
             ready = true
-            backlog.forEach(enqueue)
+            for packet in backlog { outbox?.yield(packet) }
             backlog = []
             backlogBytes = 0
             // The service has the waiting sentences only now, so their transcripts have from now on to come.
@@ -879,6 +905,21 @@ actor VoiceEngine {
         case "input_audio_buffer.committed":
             guard let id = event.item_id else { return }
             if continuous { turnCommitted(id) } else { confirm(id) }
+        case prefix + "snapshot":
+            guard let id = event.item_id, let i = openIndex, !settledItems.contains(id),
+                  utterances[i].itemID == id || (!continuous && !(socket is LocalSpeech) && utterances[i].itemID == nil),
+                  utterances[i].result == nil, !isEnding else { return onEvent(.droppedLate) }
+            utterances[i].itemID = id
+            let words = event.transcript ?? ""
+            utterances[i].partial = words
+            if utterances[i].isReleased, utterances[i].hasWords {
+                guard let ticket = target.holdAgain(ticket: utterances[i].ticket) else { return }
+                utterances[i].ticket = ticket
+                utterances[i].isReleased = false
+            }
+            onEvent(.partial(words))
+            // An earlier, unresolved instruction might change the meaning of this one.
+            if i == 0 { target.preview(words, ticket: utterances[i].ticket) }
         case prefix + "delta":
             guard let id = event.item_id, let i = index(for: id) else { return onEvent(.droppedLate) }
             utterances[i].partial += event.delta ?? ""
@@ -936,7 +977,10 @@ actor VoiceEngine {
         if !ready, !simplified {
             // Optional hints were refused: drop them once and try again.
             simplified = true
-            backlog.removeAll(where: hintsPosted.contains)
+            backlog.removeAll {
+                if case .control(let text) = $0 { return hintsPosted.contains(text) }
+                return false
+            }
             unansweredHints = 0
             session = sessionUpdate(hints: false)
             enqueue(session)

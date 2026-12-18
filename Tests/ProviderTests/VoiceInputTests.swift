@@ -85,6 +85,28 @@ final class VoiceInputTests: XCTestCase {
         await waitUntil { self.count(self.commit) == commits + 1 }
     }
 
+    func testOnDeviceSnapshotsReplaceAndNeverSubmit() async throws {
+        let voice = makeVoice()
+        socket.push(Server.updated)
+        try await hold(voice)
+        func snapshot(_ text: String) {
+            socket.push(#"{"type":"conversation.item.input_audio_transcription.snapshot","item_id":"p1","transcript":"\#(text)"}"#)
+        }
+        snapshot("Open safari")
+        snapshot("Open Chrome")
+        await waitUntil { self.target.snapshots.all.count == 2 }
+        XCTAssertEqual(target.snapshots.all, ["Open safari", "Open Chrome"])
+        XCTAssertTrue(submits.isEmpty)
+        await letGo(voice)
+        snapshot("Old callback")
+        socket.push(Server.committed("p1"))
+        socket.push(Server.completed("p1", "Open Chrome"))
+        await waitUntil { self.submits.count == 1 }
+        XCTAssertEqual(target.snapshots.all.count, 2)
+        XCTAssertEqual(submits, [.submit("Open Chrome", stillSpeaking: false, ticket: 2)])
+        await voice.abort()
+    }
+
     func testPushToTalkKeepsItsConnectionButNotItsMicrophone() async throws {
         let voice = makeVoice()
         try await voice.start(continuous: false)

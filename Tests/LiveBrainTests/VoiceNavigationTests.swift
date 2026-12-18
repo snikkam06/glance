@@ -1,0 +1,167 @@
+import XCTest
+import SkySteerCore
+@testable import LiveBrain
+
+@MainActor final class VoiceNavigationTests: XCTestCase {
+    private let desktop = FakeDesktop(), sink = RecordingSink(), events = Collector()
+    private let frames = FakeFrames(makeFrame(id: 10)), server = FakeServer()
+    private var brain: LiveBrain!
+    private var ticket = 0
+
+    override func setUp() async throws {
+        let server = server, events = events
+        server.reply = { request, _ in request.answer(["done"]) }
+        brain = LiveBrain(options: LiveOptions(), key: "offline", frames: frames, desktop: desktop, sink: sink,
+                          log: nil, onEvent: events.add, connect: { try server.connect() })
+        brain.start()
+        ticket = brain.gate.advance(held: true)
+        brain.holdForSpeech(ticket: ticket)
+    }
+
+    override func tearDown() async throws { brain.shutdown() }
+
+    private func say(_ words: String) throws {
+        let revision = try XCTUnwrap(brain.gate.reviseSpeech(ticket))
+        brain.previewSpeech(words, ticket: ticket, revision: revision)
+    }
+
+    private func finish(_ text: String) async throws {
+        let next = try XCTUnwrap(brain.gate.advance(from: ticket, accept: true))
+        brain.hearVoice(text, ticket: next, original: ticket, enabled: true)
+        let finished = await waitUntil { !self.brain.isTaskOpen }
+        XCTAssertTrue(finished)
+    }
+
+    func testOpenThenSiteBeforeFinalExactlyOnce() async throws {
+        desktop.front = (42, "com.apple.Safari")
+        let began = nowMs()
+        try say("Open Safari")
+        let early = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(early)
+        print("Synthetic partial to app dispatch (ms)", Int(nowMs() - began))
+        XCTAssertTrue(brain.isAwaitingSpeech)
+        try say("Open Safari and go to YouTube")
+        let site = await waitUntil { !self.desktop.sites.isEmpty }
+        XCTAssertTrue(site)
+        XCTAssertEqual(desktop.sites.first?.1, "com.apple.Safari")
+        XCTAssertEqual(desktop.sites.first?.0.absoluteString, "https://www.youtube.com/")
+        try await finish("Open Safari and go to YouTube.")
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(desktop.sites.count, 1)
+        XCTAssertTrue(server.requests.isEmpty)
+        XCTAssertTrue(events.kinds().contains(.finished))
+    }
+
+    func testCorrectionBeforeAndAfterDispatch() async throws {
+        try say("Open Notes")
+        try say("Open Safari")
+        let ran = await waitUntil { self.desktop.opened == ["Safari"] }
+        XCTAssertTrue(ran)
+        try say("Open Safari, actually Chrome")
+        let changed = await waitUntil { self.desktop.opened.count == 2 }
+        XCTAssertTrue(changed)
+        try await finish("Open Safari, actually Chrome.")
+        XCTAssertEqual(desktop.opened, ["Safari", "Google Chrome"])
+        XCTAssertTrue(server.requests.isEmpty)
+    }
+
+    func testFinalOutrunsDebounce() async throws {
+        try say("Open Safari")
+        try await finish("Open Chrome")
+        XCTAssertEqual(desktop.opened, ["Google Chrome"])
+        XCTAssertTrue(server.requests.isEmpty)
+    }
+
+    func testRelativeCommandsOnceEvenWithRepeatedSnapshots() async throws {
+        desktop.front = (42, "com.apple.Safari")
+        let words = "New tab and go back and go forward and scroll down"
+        try say(words)
+        let ran = await waitUntil { self.sink.actions.count == 4 }
+        XCTAssertTrue(ran)
+        try say(words)
+        try await finish(words)
+        XCTAssertEqual(sink.actions, [.key(KeyChord("cmd+t")!), .key(KeyChord("cmd+[")!), .key(KeyChord("cmd+]")!),
+                                      .scroll(CGPoint(x: 100, y: 60), lines: 6)])
+        XCTAssertTrue(server.requests.isEmpty)
+    }
+
+    func testEscapeAndLateCallbacks() async throws {
+        try say("Open Safari and go to YouTube")
+        _ = try XCTUnwrap(brain.gate.takeOver(escape: true))
+        try await Task.sleep(for: .milliseconds(280))
+        XCTAssertNil(brain.gate.reviseSpeech(ticket))
+        XCTAssertTrue(desktop.opened.isEmpty && desktop.sites.isEmpty && server.requests.isEmpty)
+    }
+
+    func testRevisionAtLastMomentAndNonNavigationInputAreBlocked() async throws {
+        let gate = brain.gate
+        let revision = try XCTUnwrap(gate.reviseSpeech(ticket))
+        XCTAssertThrowsError(try gate.post(.text("test"), run: ticket, sink: sink, revision: revision))
+        XCTAssertThrowsError(try gate.post(.key(KeyChord("return")!), run: ticket, sink: sink, revision: revision))
+        XCTAssertThrowsError(try gate.post(.key(KeyChord("cmd+t")!), run: ticket, sink: sink))
+        let current = ticket
+        desktop.beforeOpening = { _ = gate.reviseSpeech(current) }
+        try say("Open Safari")
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertTrue(desktop.opened.isEmpty && sink.actions.isEmpty)
+    }
+
+    func testPasswordAndSecureInputBlockEarlyProcessing() async throws {
+        desktop.secureInput = true
+        try say("Open Safari and find the picture of my dog")
+        try await Task.sleep(for: .milliseconds(360))
+        desktop.secureInput = false
+        desktop.focused = known("Secret", isPassword: true)
+        try say("Open Notes")
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(desktop.opened.isEmpty && server.requests.isEmpty)
+    }
+
+    func testGrammarRejectsUnsafeOrAmbiguousInput() {
+        for text in ["Open Terminal", "Open Safari settings", "Don't open Safari", "Visit file:///tmp/x",
+                     "Open https://example.org/logout", "Buy now", "Say open Safari", "Type go back", "Send it"] {
+            XCTAssertTrue(VoiceNavigation.parse(text).actions.isEmpty, text)
+        }
+        let route = VoiceNavigation.parse("Open Safari and go to YouTube and play my latest playlist")
+        XCTAssertEqual(route.actions, [.app("Safari"), .site("https://www.youtube.com/")])
+        XCTAssertFalse(route.complete)
+    }
+
+    func testPlanningIsReadOnlyAndFinalKnowsWhatWasSent() async throws {
+        server.reply = { request, _ in request.answer(request.number == 1 ? ["key return", "type BAD"] : ["done"]) }
+        try say("Open Safari and find the current playlist")
+        let asked = await waitUntil { self.server.requests.count == 1 }
+        XCTAssertTrue(asked)
+        let first = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual(first.pictures, 1)
+        XCTAssertNil(first.body["max_output_tokens"])
+        XCTAssertTrue((first.body["instructions"] as? String)?.contains("still speaking") == true)
+        XCTAssertTrue(first.text.contains("open Safari"))
+        XCTAssertTrue(sink.actions.isEmpty)
+        frames.latest = makeFrame(id: 11)
+        try await finish("Open Safari and find the current playlist for me")
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertTrue(server.requests.last?.text.contains("Already dispatched locally") == true)
+        XCTAssertFalse(server.requests.last?.text.contains("key return") == true)
+        XCTAssertEqual(events.events.first(where: { $0.kind == .request })?.frameID, 11)
+    }
+
+    func testPlanningIsBoundedAndDiscardedOnCorrection() async throws {
+        server.reply = { request, _ in request.answer(["The playlist is on the left."]) }
+        try say("Find the playlist on the screen")
+        let initial = await waitUntil { self.server.requests.count == 1 }
+        XCTAssertTrue(initial)
+        try say("Find the playlist on the screen and show the most recent song")
+        let second = await waitUntil { self.server.requests.count == 2 }
+        XCTAssertTrue(second)
+        try say("Find the album instead and display only its cover")
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(server.requests.count, 2)
+        try say("Open Safari")
+        try await finish("Open Safari")
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertEqual(desktop.opened, ["Safari"])
+    }
+}

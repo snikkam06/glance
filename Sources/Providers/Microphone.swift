@@ -171,7 +171,7 @@ public final class Microphone: AudioSource, @unchecked Sendable {
 
 /// Converts tap buffers to 24 kHz mono PCM16, remade whenever the buffers come in another format. Used only by one
 /// tap, which hands over one buffer at a time.
-private final class Converter: @unchecked Sendable {
+final class Converter: @unchecked Sendable {
     private let to: AVAudioFormat
     private var converter: AVAudioConverter?
 

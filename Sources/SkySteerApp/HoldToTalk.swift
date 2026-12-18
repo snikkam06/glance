@@ -142,6 +142,7 @@ final class HeldSpeech: SpeechTarget, @unchecked Sendable {
     init(bridge: LiveBridge, log: LiveRunLog?) { (self.bridge, self.log) = (bridge, log) }
 
     var speechTicket: Int { bridge.speechTicket }
+    func preview(_ text: String, ticket: Int?) { bridge.preview(text, ticket: ticket, byKey: true) }
     func hold() -> Int? { bridge.holdForSpeech(byKey: true) }
     /// The next sentence belongs to the hold its press has already taken.
     func prepare(_ ticket: Int) { lock.withLock { prepared = ticket } }

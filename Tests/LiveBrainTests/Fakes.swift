@@ -43,6 +43,10 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     var windowList: [WindowStamp] = [WindowStamp(id: 1, pid: 42, bounds: CGRect(x: 0, y: 0, width: 200, height: 120), isOwn: false)]
     var secureInput = false
     var opened: [String] = []
+    var sites: [(URL, String?)] = []
+    func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws {
+        try commit { sites.append((url, browser)) }
+    }
     var capsule: LiveCapsule?
 
     func target(at point: CGPoint) -> LiveTarget { targets.isEmpty ? plain : targets.removeFirst() }

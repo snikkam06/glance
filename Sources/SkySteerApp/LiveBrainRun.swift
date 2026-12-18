@@ -16,7 +16,10 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
     private var onTalk: (@Sendable (TalkGesture) -> Void)?
     private let main: @Sendable (@escaping @MainActor (LiveBrain) -> Void) -> Void
 
-    init(gate: LiveGate, main: @escaping @Sendable (@escaping @MainActor (LiveBrain) -> Void) -> Void) {
+    private let actWhileSpeaking: @Sendable () -> Bool
+
+    init(gate: LiveGate, actWhileSpeaking: @escaping @Sendable () -> Bool = { false }, main: @escaping @Sendable (@escaping @MainActor (LiveBrain) -> Void) -> Void) {
+        self.actWhileSpeaking = actWhileSpeaking
         self.gate = gate
         self.main = main
     }
@@ -81,6 +84,13 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         return next
     }
 
+    func preview(_ text: String, ticket: Int?) { preview(text, ticket: ticket, byKey: false) }
+    func preview(_ text: String, ticket: Int?, byKey: Bool) {
+        guard let ticket, let revision = lock.withLock({ byKey || hearing ? gate.reviseSpeech(ticket) : nil }) else { return }
+        guard actWhileSpeaking() else { return }
+        main { $0.previewSpeech(text, ticket: ticket, revision: revision) }
+    }
+
     func submit(_ text: String, stillSpeaking: Bool, ticket: Int?) -> Bool { submit(text, ticket: ticket, byKey: false) }
     func submit(_ text: String, ticket: Int?, byKey: Bool) -> Bool {
         enum Action { case ignore, earlier(Int), words(Int) }
@@ -93,8 +103,10 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         }
         switch action {
         case .ignore: return false
-        case .earlier(let ticket): main { $0.hearEarlier(text: text, ticket: ticket) }
-        case .words(let next): main { $0.hear(text: text, ticket: next) }
+        case .earlier(let ticket): main { $0.hearEarlierVoice(text, ticket: ticket) }
+        case .words(let next):
+            let enabled = actWhileSpeaking()
+            main { $0.hearVoice(text, ticket: next, original: ticket, enabled: enabled) }
         }
         return true
     }
@@ -146,7 +158,9 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
                               sink: sink, gate: gate, log: log, onEvent: callbacks.onEvent,
                               connect: connect, recorder: recorder)
         let box = WeakBrain(brain)
-        let bridge = LiveBridge(gate: brain.gate) { work in
+        let bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: {
+            UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true
+        }) { work in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let brain = box.brain { work(brain) } } }
         }
         // No real input until the takeover monitor is listening and has seen the user.

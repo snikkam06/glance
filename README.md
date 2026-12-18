@@ -1,5 +1,15 @@
 > **ChatGPT and local voice fork** — Build this branch from source. Download links and benchmark results below refer to the upstream release. Allow Microphone and Speech Recognition for on-device dictation. If recognition is unavailable, use typing. ChatGPT requires a supported plan and consent to share usage. Choose API key only for separately billed usage. On a fresh install Terra starts at **none** for speed. Raise effort for harder tasks.
 
+### Act while speaking
+
+In this fork, **Act while speaking** is on by default in Settings for ChatGPT and API key sessions. Start Now still enables real control. Both the talk key and hands-free mode use Apple on-device speech recognition. Audio stays in memory on the Mac.
+
+Try “Open Safari and go to YouTube and play my latest playlist.” A stable “Open Safari” can launch the browser before you finish speaking. A recognized website can open there while you continue. Short commands such as “Open Notes,” “new tab,” “go back,” “go forward,” and “scroll down” can finish without a model request. The local shortcuts support a limited set of English phrases, applications and fixed HTTPS destinations. Browser shortcuts require a recognized browser in front. Scrolling targets the center of the main display in the active app.
+
+Longer requests can send up to two preliminary screen and text requests per utterance over the model connection. These consume plan or API usage. Their replies can help locate controls on the same screen. They cannot issue input. The final instruction goes to the usual executor with the latest screen and any steps already dispatched. As before, it can click, type, send, purchase or delete without asking again. Use **Esc** to stop. A correction such as “Open Safari, actually Chrome” can switch apps. Actions already sent, including a website visit, cannot be taken back. Turn off **Act while speaking** to wait for final transcripts.
+
+Run the signed app executable with `--check-local-voice` to time recognition of a fixed synthesized sentence. It requires existing Speech Recognition permission and uses no microphone, screen, input events or model requests. A timing of -1 means the phrase or final result was not observed.
+
 ### Speed and updates
 
 Choose Standard, Fast or Ultrafast under Connect a Model. Check Model and the live capsule report the last completed response's actual service tier. Orange indicates a mismatch or an unreported tier. Availability depends on the model and your plan. Changing speed ends an active session and requires a new model check. Higher tiers can use more of your allowance.

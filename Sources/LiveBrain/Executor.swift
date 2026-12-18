@@ -7,6 +7,24 @@ import SkySteerCore
 public final class LiveGate: @unchecked Sendable {
     private let lock = NSLock()
     private var epoch = 0
+    private var revision = 0
+
+    /// Revoke the previous hypothesis synchronously, before work reaches the main actor.
+    public func reviseSpeech(_ ticket: Int) -> Int? {
+        lock.withLock {
+            guard !closed, epoch == ticket, speaking else { return nil }
+            revision += 1
+            return revision
+        }
+    }
+
+    func currentSpeech(_ ticket: Int, _ version: Int) -> Bool {
+        lock.withLock { permits(ticket, version) }
+    }
+
+    private func permits(_ ticket: Int, _ version: Int?) -> Bool {
+        !closed && epoch == ticket && (version.map { speaking && revision == $0 } ?? !speaking)
+    }
     private var lastStop = 0
     private var lastDiscard = 0
     private var speaking = false, closed = false
@@ -144,15 +162,26 @@ public final class LiveGate: @unchecked Sendable {
     }
 
     /// Starts something that is not an input event, such as opening an app, under the same checks as a post.
-    func start(run: Int, sink: any InputSink, _ body: () -> Void) throws {
+    func start(run: Int, sink: any InputSink, revision: Int? = nil, _ body: () -> Void) throws {
         try lock.withLock {
-            guard !closed, epoch == run, !speaking else { throw Rejection.superseded }
+            guard permits(run, revision) else { throw Rejection.superseded }
             try (sink as? any PreparedInputSink)?.checkListening()
             body()
         }
     }
 
     public func post(_ action: InputAction, run: Int, sink: any InputSink) throws {
+        try post(action, run: run, sink: sink, revision: nil)
+    }
+
+    func post(_ action: InputAction, run: Int, sink: any InputSink, revision: Int?) throws {
+        if revision != nil {
+            switch action {
+            case .scroll: break
+            case .key(let chord) where VoiceNavigation.browserKeys.contains(chord.description): break
+            default: throw Rejection.invalid
+            }
+        }
         func prepared(_ input: InputAction) throws -> @Sendable () throws -> Void {
             if let device = sink as? any PreparedInputSink { return try device.prepare(input) }
             return { try sink.perform(input) }
@@ -164,7 +193,7 @@ public final class LiveGate: @unchecked Sendable {
         default: break
         }
         try lock.withLock {
-            guard !closed, epoch == run, !speaking else { throw Rejection.superseded }
+            guard permits(run, revision) else { throw Rejection.superseded }
             switch action {
             case .dragMove, .dragUp: guard releaseDrag != nil else { throw Rejection.superseded }
             default: guard releaseDrag == nil else { throw Rejection.inputFailed }
@@ -198,6 +227,7 @@ public final class LiveGate: @unchecked Sendable {
     func apps() -> [String]
     /// Throws a refusal when the app is missing, blocked or did not come to the front. `commit` runs the
     /// launch itself only while the command is still valid.
+    func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws
     func openApp(_ name: String, commit: (() -> Void) throws -> Void) async throws
     /// The status capsule, which steps aside for the model's own pointer commands. Nil when there is none.
     var capsule: LiveCapsule? { get }
@@ -207,6 +237,7 @@ public extension LiveDesktop {
     /// A desktop without accessibility trees to wake, such as a test's, has nothing to do here.
     func wakeAccessibility(pid: Int32) -> Bool { false }
     var capsule: LiveCapsule? { nil }
+    func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws { throw Rejection.unknownTarget }
 }
 
 /// Open Voice Cursor's status capsule. Pictures leave it out, so the model plans clicks on whatever lies below it; when
@@ -283,6 +314,8 @@ struct StepContext {
     let frames: LiveFrameSource
     /// Throws when the user stopped, took over, or a newer instruction arrived.
     var checkUser: () throws -> Void = {}
+    var speechRevision: Int?
+    var didPost: () -> Void = {}
     var onGuard: (Double) -> Void = { _ in }
     /// Real input the latest command sent, also when it was refused halfway.
     private(set) var posted: (first: Double, count: Int)?
@@ -717,7 +750,7 @@ struct StepContext {
                 throw Refusal(code: "blocked_app", message: "this app is off limits", reason: .blockedApp)
             }
             try await desktop.openApp(name) {
-                try gate.start(run: run, sink: sink, $0)
+                try gate.start(run: run, sink: sink, revision: speechRevision, $0)
                 notePost()
             }
             guard gate.isCurrent(run) else { throw Rejection.superseded }
@@ -768,11 +801,12 @@ struct StepContext {
     }
 
     private func post(_ action: InputAction, run: Int) throws {
-        try gate.post(action, run: run, sink: sink)
+        try gate.post(action, run: run, sink: sink, revision: speechRevision)
         notePost()
     }
 
     private func notePost() {
+        didPost()
         posted = (posted?.first ?? nowMs(), (posted?.count ?? 0) + 1)
     }
 
@@ -930,10 +964,31 @@ struct StepContext {
         }
     }
 
+    public func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws {
+        let workspace = NSWorkspace.shared
+        let app = browser.map { workspace.urlForApplication(withBundleIdentifier: $0) } ?? workspace.urlForApplication(toOpen: url)
+        guard let app, let id = Bundle(url: app)?.bundleIdentifier, VoiceNavigation.browsers.contains(id),
+              browser == nil || id == browser, !LiveHardLines.isBlocked(bundleID: id),
+              url.scheme == "https", VoiceNavigation.sites.values.contains(url.absoluteString)
+        else { throw Rejection.unknownTarget }
+        let (results, result) = AsyncStream<Bool>.makeStream()
+        try commit {
+            workspace.open([url], withApplicationAt: app, configuration: .init()) { _, error in
+                result.yield(error == nil)
+                result.finish()
+            }
+        }
+        for await opened in results where !opened { throw Rejection.inputFailed }
+        try Task.checkCancellation()
+    }
+
     static func findApp(_ name: String) -> URL? {
         let wanted = name.lowercased().replacingOccurrences(of: ".app", with: "")
         if let running = NSWorkspace.shared.runningApplications.first(where: {
             $0.activationPolicy == .regular && $0.localizedName?.lowercased() == wanted }) { return running.bundleURL }
+        if let id = VoiceNavigation.browserIDs[name], let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+            return url
+        }
         let files = FileManager.default
         for folder in ["/Applications", "/System/Applications", "/System/Applications/Utilities",
                        NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"] {

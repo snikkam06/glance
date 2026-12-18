@@ -345,6 +345,7 @@ struct PreferencesCard: View {
     @ObservedObject var model: AppModel
     @StateObject private var keys = HeldKeys()
     @State var choosing = false
+    @AppStorage("incrementalVoice") private var incrementalVoice = true
 
     var body: some View {
         Card {
@@ -361,6 +362,11 @@ struct PreferencesCard: View {
                 .accessibilityHint("Opens the choice of keys.")
             }
             if choosing { choices }
+            if model.draft.provider == .openAI {
+                row("Act while speaking", "Navigation can start early. Partial text and screen images may go to OpenAI. Audio stays on this Mac.") {
+                    Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch)
+                }
+            }
         }
         .onChange(of: keys.down) { _, key in if choosing, let key { choose(key) } }
     }

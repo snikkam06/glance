@@ -20,6 +20,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
     }
 
     func send(_ text: String) async throws { try await engine.process(text) }
+    func append(_ pcm: Data, id: String?) async throws { try await engine.append(pcm, id: id) }
     func receive() async throws -> String {
         for await event in events.stream { return event }
         throw ProviderError.streamEnded
@@ -51,6 +52,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
         var started = false
         var silence = 0
         var earlyFinal = false
+        var lastPartial = ""
 
         init(_ recognizer: SFSpeechRecognizer, _ output: AsyncStream<String>.Continuation) {
             self.recognizer = recognizer
@@ -72,23 +74,6 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
                 handsFree = input?["turn_detection"] is [String: Any]
                 hints = (input?["transcription"] as? [String: Any])?["keywords"] as? [String] ?? []
                 emit("session.updated")
-            case "input_audio_buffer.append":
-                guard let audio = event["audio"] as? String, let data = Data(base64Encoded: audio),
-                    data.count > 0, data.count.isMultiple(of: 2),
-                    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(data.count / 2)),
-                    let samples = buffer.int16ChannelData?[0]
-                else { throw ProviderError.streamEnded }
-                buffer.frameLength = buffer.frameCapacity
-                data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
-                if active == nil { begin() }
-                request?.append(buffer)
-                if handsFree && started {
-                    let loud = UnsafeBufferPointer(start: samples, count: data.count / 2).contains {
-                        abs(Int($0)) > 550
-                    }
-                    silence = loud ? 0 : silence + data.count / 2
-                    if silence >= 14400 { commit() }
-                }
             case "input_audio_buffer.commit": commit()
             case "input_audio_buffer.clear":
                 if let id = active { tasks.removeValue(forKey: id)?.cancel() }
@@ -97,8 +82,25 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             }
         }
 
-        func begin() {
-            let id = UUID().uuidString
+        func append(_ data: Data, id: String?) throws {
+            guard !closed, data.count > 0, data.count.isMultiple(of: 2),
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(data.count / 2)),
+                let samples = buffer.int16ChannelData?[0]
+            else { throw ProviderError.streamEnded }
+            buffer.frameLength = buffer.frameCapacity
+            data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
+            if active == nil { begin(id ?? UUID().uuidString) }
+            request?.append(buffer)
+            if handsFree && started {
+                let loud = UnsafeBufferPointer(start: samples, count: data.count / 2).contains {
+                    abs(Int($0)) > 550
+                }
+                silence = loud ? 0 : silence + data.count / 2
+                if silence >= 14400 { commit() }
+            }
+        }
+
+        func begin(_ id: String) {
             active = id
             let input = LocalSpeech.request(hints: hints)
             request = input
@@ -116,7 +118,14 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
                 started = true
                 emit("input_audio_buffer.speech_started", id)
             }
-            guard final || failure != nil else { return }
+            // Apple revises the entire hypothesis, including words already seen.
+            guard final || failure != nil else {
+                if active == id, !earlyFinal, text != lastPartial {
+                    lastPartial = text
+                    emit(TranscriptionProtocol.eventPrefix + "snapshot", id, text: text)
+                }
+                return
+            }
             if active == id {
                 if handsFree && !started {
                     tasks[id] = nil
@@ -154,6 +163,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             started = false
             silence = 0
             earlyFinal = false
+            lastPartial = ""
         }
 
         func stop() {

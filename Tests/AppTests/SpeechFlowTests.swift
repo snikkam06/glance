@@ -28,7 +28,7 @@ import SkySteerCore
                           reader: { request, _, first, line in try await model.reply(to: request, first: first, line: line) })
         brain.start()
         let brain = self.brain!
-        bridge = LiveBridge(gate: brain.gate) { work in
+        bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: { true }) { work in
             DispatchQueue.main.async { MainActor.assumeIsolated { work(brain) } }
         }
         voice = VoiceInput(target: bridge, audio: audio, connect: { socket }, onStatus: { _ in })
@@ -61,6 +61,18 @@ import SkySteerCore
     private func endSentence(_ id: String) {
         socket.push(#"{"type":"input_audio_buffer.speech_stopped","item_id":"\#(id)"}"#)
         socket.push(#"{"type":"input_audio_buffer.committed","item_id":"\#(id)"}"#)
+    }
+
+    func testHandsFreeNavigationWhileSpeechIsStillOpen() async {
+        await start("a")
+        socket.push(#"{"type":"conversation.item.input_audio_transcription.snapshot","item_id":"a","transcript":"Scroll down"}"#)
+        await until { self.sink.actions.count == 1 }
+        XCTAssertTrue(brain.isAwaitingSpeech)
+        endSentence("a")
+        final("a", "Scroll down.")
+        await until { self.events.kinds.contains(.finished) }
+        XCTAssertEqual(sink.actions, [.scroll(CGPoint(x: 100, y: 60), lines: 6)])
+        XCTAssertEqual(model.calls, 0)
     }
 
     func testNothingIsAskedBeforeTheFinalAndThenOnce() async {

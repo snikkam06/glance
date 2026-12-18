@@ -238,6 +238,8 @@ final class RecordingTarget: SpeechTarget, @unchecked Sendable {
     private var callsStorage: [Call] = []
     private var ticket = 1
     var acceptSubmits = true
+    let snapshots = Recorder<String>()
+    func preview(_ text: String, ticket: Int?) { snapshots.add(text) }
 
     var calls: [Call] { lock.lock(); defer { lock.unlock() }; return callsStorage }
     var speechTicket: Int { lock.lock(); defer { lock.unlock() }; return ticket }

@@ -79,6 +79,8 @@ public struct Sent: Sendable {
 
     private var history: [[String: Any]] = []
     private var pending: [Words] = []
+    private var flights: [Int: VoiceFlight] = [:]
+    private var finalFlights: [Int: VoiceFlight] = [:]
     private let wake = AsyncStream<Void>.makeStream()
     private var taskOpen = false, stopRequested = false, speaking = false
     /// The ticket of the newest words taken in. A stop from before it is about something older.
@@ -164,6 +166,54 @@ public struct Sent: Sendable {
     /// handshake. Sends nothing and touches no task.
     public func openConnection() { socket?.open() }
 
+    private func newFlight(_ ticket: Int) -> VoiceFlight {
+        VoiceFlight(ticket: ticket, gate: gate, frames: frames, desktop: desktop, sink: executor.sink)
+    }
+
+    /// The main executor stays held. Only the restricted navigation path gets the revision.
+    public func previewSpeech(_ text: String, ticket: Int, revision: Int) {
+        guard gate.currentSpeech(ticket, revision), pending.isEmpty, !stopRequested else { return }
+        let flight = flights[ticket] ?? newFlight(ticket)
+        flights[ticket] = flight
+        let options = options, socket = socket, key = key, read = reader
+        flight.update(text, revision: revision) { words, frame in
+            guard options.provider == .openAI, !Task.isCancelled else { return nil }
+            var request = LiveRequest(options: options, history: [["role": "user", "content": words]], frame: frame, chain: nil)
+            request.planningOnly = true
+            var observation: String?
+            let line: (String) -> Void = { if observation == nil { observation = String($0.prefix(280)) } }
+            do {
+                if let socket {
+                    _ = try await socket.respond(request, log: nil, onFirst: {}, onLine: line)
+                } else {
+                    try await read(request.http(key: key), nil, {}, line)
+                }
+                return observation
+            } catch { return nil } // Optional. Never postpone the actual instruction or retry over another transport.
+        }
+    }
+
+    public func hearVoice(_ text: String, ticket: Int, original: Int?, enabled: Bool) {
+        let flight = original.flatMap { flights.removeValue(forKey: $0) }
+        flight?.cancel()
+        guard gate.isCurrent(ticket) else { return }
+        if enabled || flight != nil { finalFlights[ticket] = flight ?? newFlight(ticket) }
+        hear(text: text, ticket: ticket)
+    }
+
+    public func hearEarlierVoice(_ text: String, ticket: Int) {
+        let flight = flights.removeValue(forKey: ticket)
+        flight?.cancel()
+        if let flight, !flight.sent.isEmpty { finalFlights[ticket] = flight }
+        hearEarlier(text: text, ticket: ticket)
+    }
+
+    private func discardFlights() {
+        flights.values.forEach { $0.cancel() }
+        flights.removeAll()
+        finalFlights.removeAll()
+    }
+
     /// Typed text, or a voice transcript that is already final.
     public func submit(_ text: String) {
         hear(text: text)
@@ -179,6 +229,7 @@ public struct Sent: Sendable {
         }
         guard interrupted != nil, !pending.contains(where: { $0.sent != nil || $0.isContinue }),
               let ticket = gate.replaceSpeech(held: false) else { return }
+        discardFlights()
         log?.write("task_continued")
         (run, heardAt, speaking, emptyReplies) = (ticket, ticket, false, 0)
         pending = [Words(utterance: ticket, text: "", at: nowMs())]
@@ -239,6 +290,7 @@ public struct Sent: Sendable {
     /// has used yet are void from here on; the returned ticket belongs to the typed words.
     public func holdForTyping() -> Int {
         guard let ticket = gate.replaceSpeech(held: true) else { return gate.ticket }
+        discardFlights()
         socket?.open()
         pending = []
         holdForSpeech(ticket: ticket)
@@ -310,6 +362,8 @@ public struct Sent: Sendable {
     /// the gate and passes that ticket, so a late call cannot hold anything newer.
     public func holdForSpeech(ticket: Int) {
         guard gate.isCurrent(ticket) else { return }
+        for flight in flights.values where flight.ticket != ticket { flight.cancel() }
+        flights = flights.filter { $0.key == ticket || (!$0.value.sent.isEmpty && !gate.isDiscarded($0.key)) }
         speaking = true
         guard taskOpen, !stopRequested else {
             socket?.open()
@@ -325,6 +379,8 @@ public struct Sent: Sendable {
     /// Without an open task nothing happens, and a paused task stays paused.
     public func resumeAfterNoise(ticket: Int) {
         guard gate.isCurrent(ticket) else { return }
+        for flight in flights.values where flight.ticket < ticket { flight.cancel() }
+        flights = flights.filter { $0.key >= ticket }
         speaking = false
         // Also words of an earlier sentence that still wait here are open to takeover from now on.
         guard taskOpen, !stopRequested, gate.goOn(ticket, with: heardAt) else { return }
@@ -343,6 +399,7 @@ public struct Sent: Sendable {
     public func stopTask(_ reason: Rejection = .cancelled, advance: Bool = true, ticket: Int? = nil) {
         if let ticket, heardAt > ticket, reason != .listeningLost { return }
         if advance { gate.advance(stop: true) }
+        discardFlights()
         // Words that came in after an earlier stop and have no task yet.
         if stopRequested { pending.forEach { logDropped($0.sent, reason) } }
         let waiting = pending.filter { !$0.isContinue }
@@ -579,10 +636,33 @@ public struct Sent: Sendable {
             // A capture that has stalled hands out the old picture again. That one shows nothing of what was sent.
             let isNew = lastInputAt.map { frame.capturedAt > $0 || frames.checkedAt >= $0 + options.settle } ?? true
             if isNew { unseen = [] }
+            let voice = pending.compactMap { words in finalFlights.removeValue(forKey: words.utterance).map { (words, $0) } }
+            let standalone = first && pending.count == 1 && interrupted == nil
             takeWords(first: first)
             first = false
+            var current = frame
+            if !voice.isEmpty {
+                let ticket = run
+                for (words, flight) in voice {
+                    let route = VoiceNavigation.parse(words.text)
+                    if standalone && !route.actions.isEmpty && gate.isCurrent(ticket) {
+                        await flight.navigate(route, run: ticket, version: nil)
+                    }
+                    remember(flight)
+                    guard gate.isCurrent(ticket), !stopRequested else { break }
+                    if standalone && flight.covers(route) { return conclude(.done(nil)) }
+                    if let post = flight.lastPost, let screen = await frames.settled(at: post + options.settle) {
+                        current = screen
+                    }
+                    if let observation = flight.suggestion(for: words.text, frame: current) {
+                        history.append(["role": "assistant", "content": "Tentative screen observation only, verify against the current image: " + observation])
+                    }
+                }
+                if stopRequested { break }
+                if !gate.isCurrent(ticket) || mustHold { continue }
+            }
             compact()
-            let result = try await turn(frame)
+            let result = try await turn(current)
             // Reading something long takes a turn per screen; a turn that learned nothing new still counts.
             if wroteNote, let most = options.maxTurns, let now = limit { limit = min(max(most, options.maxTurnsWithNotes), now + 1) }
             click = result.pacing.click
@@ -601,7 +681,7 @@ public struct Sent: Sendable {
                     continue
                 }
                 // The screen became another one while the model called it done on the old one.
-                let isOutdated = executor.hasChangedMuch(since: frame)
+                let isOutdated = executor.hasChangedMuch(since: current)
                 if case .done = ending, isOutdated, verifying || !acted {
                     // The final check has one budget, whatever makes it look again.
                     if verifying { looks += 1 } else { outdated += 1 }
@@ -719,6 +799,18 @@ public struct Sent: Sendable {
 
     /// The user is speaking, or stopped from another thread and `stopTask` is still on its way here.
     private var mustHold: Bool { !stopRequested && (speaking || gate.isSpeaking || gate.wasStopped(since: heardAt)) }
+
+    private func remember(_ flight: VoiceFlight) {
+        guard let time = flight.lastPost else { return }
+        (lastInputAt, posted, acted) = (time, true, true)
+        for action in flight.sent {
+            let id = ledger.queue(action.name)
+            ledger.settle(id, .sent)
+            emit(LabEvent(.posted, run: run, verb: action.name))
+        }
+        let sent = flight.sent.map(\.description).joined(separator: ", ")
+        history.append(["role": "user", "content": "Already dispatched locally in this utterance: \(sent). Do not repeat. Follow the final words, including corrections. Check the current image for what remains."])
+    }
 
     private func takeWords(first: Bool) {
         if first, let old = interrupted {

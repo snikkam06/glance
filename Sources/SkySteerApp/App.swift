@@ -1,5 +1,6 @@
 import AppKit
 import LiveBrain
+import Providers
 import SwiftUI
 
 @main
@@ -7,6 +8,14 @@ enum SkySteerMain {
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        if CommandLine.arguments.contains("--check-local-voice") {
+            Task {
+                print(await LocalVoiceCheck.run())
+                exit(0)
+            }
+            app.run()
+            return
+        }
         let delegate = AppDelegate(model: AppModel(backend: SystemBackend()))
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
