@@ -52,6 +52,18 @@ import SkySteerCore
         XCTAssertTrue(events.kinds().contains(.finished))
     }
 
+    func testDirectBrowserRouteOpensCanvaOnceWithoutModelRequests() async throws {
+        desktop.front = (42, "com.apple.Safari")
+        let text = "Open up Safari and go to Canva"
+        try say(text)
+        _ = await waitUntil { !self.desktop.sites.isEmpty }
+        try await finish(text)
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(desktop.sites.map { $0.0.absoluteString }, ["https://www.canva.com/"])
+        XCTAssertTrue(server.requests.isEmpty)
+        XCTAssertEqual(VoiceNavigation.parse("Open up Canva").actions, [.site("https://www.canva.com/")])
+    }
+
     func testCorrectionBeforeAndAfterDispatch() async throws {
         try say("Open Notes")
         try say("Open Safari")

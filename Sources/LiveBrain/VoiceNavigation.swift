@@ -13,7 +13,8 @@ enum VoiceNavigation: Equatable {
         "calendar": "Calendar", "music": "Music", "spotify": "Spotify", "photos": "Photos",
         "maps": "Maps", "slack": "Slack", "chatgpt": "ChatGPT", "chat gpt": "ChatGPT",
         "codex": "Codex", "reminders": "Reminders", "calculator": "Calculator", "preview": "Preview",
-        "visual studio code": "Visual Studio Code", "vs code": "Visual Studio Code"
+        "visual studio code": "Visual Studio Code", "vs code": "Visual Studio Code",
+        "discord": "Discord", "figma": "Figma", "notion": "Notion"
     ]
     static let browserIDs = [
         "Safari": "com.apple.Safari", "Google Chrome": "com.google.Chrome", "Firefox": "org.mozilla.firefox",
@@ -27,7 +28,9 @@ enum VoiceNavigation: Equatable {
         "github": "https://github.com/", "git hub": "https://github.com/",
         "wikipedia": "https://www.wikipedia.org/", "reddit": "https://www.reddit.com/",
         "youtube music": "https://music.youtube.com/", "google maps": "https://maps.google.com/",
-        "google drive": "https://drive.google.com/", "netflix": "https://www.netflix.com/"
+        "google drive": "https://drive.google.com/", "netflix": "https://www.netflix.com/",
+        "canva.com": "https://www.canva.com/", "canva": "https://www.canva.com/",
+        "google docs": "https://docs.google.com/", "google sheets": "https://sheets.google.com/"
     ]
 
     var description: String {
@@ -65,7 +68,7 @@ enum VoiceNavigation: Equatable {
         case "scroll up": return .scroll(.up)
         default: break
         }
-        for verb in ["open ", "launch ", "switch to ", "go to ", "visit "] where clause.hasPrefix(verb) {
+        for verb in ["open up ", "open ", "launch ", "switch to ", "go to ", "visit "] where clause.hasPrefix(verb) {
             let target = String(clause.dropFirst(verb.count))
             if verb != "visit ", let app = apps[target] { return .app(app) }
             if verb != "switch to ", verb != "launch ", let url = sites[target] { return .site(url) }

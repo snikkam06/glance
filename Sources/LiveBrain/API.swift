@@ -60,9 +60,12 @@ enum LiveAPI {
     }
 
     static func body(options: LiveOptions, history: [[String: Any]], words: [String: Any]?, frame: LiveFrame,
-                     focus: String = "", detail: FrameDetail? = nil, notes: String? = nil, earlier: [EarlierScreen] = []) -> [String: Any] {
+                     focus: String = "", detail: FrameDetail? = nil, notes: String? = nil, earlier: [EarlierScreen] = [],
+                     unchanged: Bool = false) -> [String: Any] {
         let size = frame.geometry.pixels
-        var content: [[String: Any]] = [
+        var content: [[String: Any]] = unchanged ? [
+            ["type": "input_text", "text": "The exact previous screenshot is still current after the wait." + focus]
+        ] : [
             ["type": "input_text", "text": "Current screen, \(Int(size.width)) x \(Int(size.height)) pixels:" + focus],
             ["type": "input_image", "image_url": frame.dataURL, "detail": "high"]]
         if let detail {

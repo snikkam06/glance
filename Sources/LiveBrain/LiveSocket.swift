@@ -29,7 +29,15 @@ struct LiveRequest: @unchecked Sendable {
 
     /// The `input_image`s this request adds to what the server holds: the current picture, an `inspect` part, and the
     /// earlier screens only when it starts the context over.
-    func pictures(chained: Bool) -> Int { 1 + (detail == nil ? 0 : 1) + (chained ? 0 : earlier.count) }
+    func pictures(chained: Bool) -> Int {
+        if chained && reuseWaitFrame { return 0 }
+        return 1 + (detail == nil ? 0 : 1) + (chained ? 0 : earlier.count)
+    }
+
+    /// Only reuse the identical capture after a standalone wait. A similar thumbnail is insufficient.
+    private var reuseWaitFrame: Bool {
+        detail == nil && chain?.waitFrame == LiveSocket.WaitFrame(frame)
+    }
 
     /// The whole context over HTTP(S).
     func http(key: String) throws -> URLRequest {
@@ -46,9 +54,10 @@ struct LiveRequest: @unchecked Sendable {
     }
 
     /// One `response.create`. With a chain it carries only what is new since that reply.
-    func message(chain: LiveSocket.Chain?, lane: String) throws -> Data {
+    func message(chain: LiveSocket.Chain?, lane: String?) throws -> Data {
         var body = LiveAPI.body(options: options, history: chain.map { Array(history[$0.from...]) } ?? history, words: nil, frame: frame,
-                                focus: focus, detail: detail, notes: chain == nil ? notes : nil, earlier: chain == nil ? earlier : [])
+                                focus: focus, detail: detail, notes: chain == nil ? notes : nil, earlier: chain == nil ? earlier : [],
+                                unchanged: chain != nil && reuseWaitFrame)
         configure(&body)
         body["stream"] = nil
         body["type"] = "response.create"
@@ -59,16 +68,22 @@ struct LiveRequest: @unchecked Sendable {
 }
 
 /// One WebSocket for a whole session, so a turn does not set up a request from nothing and can send only what is new.
-/// The protocol has no way to cancel a reply. Each request therefore has a lane of its own on the connection, and a
-/// cancelled one is abandoned with its lane: whatever still arrives there goes nowhere.
+/// API keys can isolate replies by stream ID. The subscription endpoint rejects that field, so it has one
+/// unlabelled request at a time. An abandoned reply retires that connection before any new input can use it.
 /// Nothing is sent here on its own account. Opening the connection is a handshake without content.
 final class LiveSocket: @unchecked Sendable {
+    struct WaitFrame: Equatable, Sendable {
+        let id: Int, capturedAt: Double, geometry: LiveGeometry
+        init(_ frame: LiveFrame) { (id, capturedAt, geometry) = (frame.id, frame.capturedAt, frame.geometry) }
+    }
+
     /// A reply that ended normally, and where the history goes on after it.
     struct Chain: Equatable, Sendable {
         let responseID: String, lane: String, link: Int
         /// Pictures the server holds for this chain.
         let pictures: Int
         var from = 0
+        var waitFrame: WaitFrame?
         /// Lines in the reply, to compare with what was run.
         let lines: Int
     }
@@ -77,7 +92,7 @@ final class LiveSocket: @unchecked Sendable {
     struct Unavailable: Error { let reason: String }
 
     struct Timeouts: Sendable {
-        var handshake = 3000.0, firstEvent = 10_000.0, gap = 60_000.0
+        var handshake = 1500.0, firstEvent = 5000.0, gap = 60_000.0
         /// A connection unused for long can be dead without a sign, and the server ends each after an hour.
         var idle = 240_000.0, age = 3_300_000.0
     }
@@ -106,20 +121,26 @@ final class LiveSocket: @unchecked Sendable {
     private let timeouts: Timeouts
     private let log: LiveRunLog?
     private let steers: Bool
+    private let singleStream: Bool
     private let lock = NSLock()
     private var link: Link?, count = 0, closed = false
     /// The last handshake failed, so the next one gets little time before HTTPS takes over.
     private var handshakeFailed = false
+    /// If the endpoint repeatedly forgets continuations, keep the connection but send complete requests.
+    private var missingChains = 0
     /// Why this server does not answer on the socket at all. Nothing more is tried on it in this session.
     private var unusable: String?
 
-    init(timeouts: Timeouts = Timeouts(), log: LiveRunLog? = nil, steers: Bool = false,
+    init(timeouts: Timeouts = Timeouts(), log: LiveRunLog? = nil, steers: Bool = false, singleStream: Bool = false,
          connect: @escaping @Sendable () throws -> any ResponsesChannel) {
+        self.singleStream = singleStream
         (self.timeouts, self.log, self.steers, self.connect) = (timeouts, log, steers, connect)
     }
 
     /// For one `respond`. Nil unless this socket was made for the experiment.
     func steering() -> LiveSteering? { steers ? LiveSteering() : nil }
+
+    var isReady: Bool { lock.withLock { unusable == nil && link?.state == .open } }
 
     deinit { link?.channel.close() }
 
@@ -202,7 +223,7 @@ final class LiveSocket: @unchecked Sendable {
         guard let fields = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
               let type = fields["type"] as? String else { return }
         let isLast = LiveSteering.lastEvents.contains(type), steered = (fields["steer"] as? [String: Any])?["previous_response_id"] as? String
-        var lane = fields["stream_id"] as? String
+        var lane = singleStream ? nil : fields["stream_id"] as? String
         let (open, steerings) = lock.withLock { () -> ([String], [String: LiveSteering]) in
             link.usedAt = nowMs()
             // An error about the connection itself, or a server that names no lanes while only one is in use.
@@ -215,7 +236,7 @@ final class LiveSocket: @unchecked Sendable {
             let taken = steerings[target]?.take(fields) ?? LiveSteering.Taken(endsLane: isLast)
             let inbox = lock.withLock { () -> Inbox? in
                 // Nothing follows on this lane, so also an abandoned one can be used again.
-                if lane != nil, taken.endsLane, !link.free.contains(target) {
+                if !singleStream, lane != nil, taken.endsLane, !link.free.contains(target) {
                     link.free.append(target)
                     link.steerings[target] = nil
                 }
@@ -228,19 +249,22 @@ final class LiveSocket: @unchecked Sendable {
     // MARK: Requests
 
     /// Sends one request and hands over each complete line as it arrives. Returns what the next request may go on from.
-    /// Sends again only while nothing of a reply has come in, and at most once for each reason.
+    /// Retry only before output, at most once per reason and twice in total.
     /// With `steering`, corrections can go into the running reply. Once one was sent, nothing is sent again.
     func respond(_ request: LiveRequest, steering: LiveSteering? = nil, log: LiveRunLog?, onFirst: () -> Void,
                  onLine: (String) -> Void) async throws -> Chain? {
         defer { steering?.end() }
-        var tried: Set<String> = [], chain = request.chain
+        var tried: Set<String> = []
+        var chain = lock.withLock { missingChains < 2 ? request.chain : nil }
         while true {
+            try Task.checkCancellation()
             let began = nowMs()
             let link = try await ready()
             if chain?.link != link.number { chain = nil }
             if let held = chain?.pictures, held + request.pictures(chained: true) > Self.maxPictures { chain = nil }
             guard let lane = takeLane(on: link, chain?.lane) else {
-                lose(link, "connection_limit")
+                try Task.checkCancellation()
+                lose(link, singleStream ? "replaced" : "connection_limit")
                 continue
             }
             do {
@@ -248,7 +272,8 @@ final class LiveSocket: @unchecked Sendable {
                                           onFirst: onFirst, onLine: onLine)
             } catch let retry as Retry {
                 if retry.dropsLink { lose(link, retry.reason) }
-                guard tried.insert(retry.reason).inserted else { throw Unavailable(reason: retry.reason) }
+                if retry.reason == "chain_missing", chain != nil { lock.withLock { missingChains += 1 } }
+                guard tried.count < 2, tried.insert(retry.reason).inserted else { throw Unavailable(reason: retry.reason) }
                 chain = nil
                 log?.write("request_retried", ["reason": retry.reason])
             }
@@ -281,6 +306,11 @@ final class LiveSocket: @unchecked Sendable {
 
     private func takeLane(on link: Link, _ wanted: String?) -> String? {
         lock.withLock {
+            if singleStream {
+                guard link.state == .open, link.lanes == 0 else { return nil }
+                link.lanes = 1
+                return "single"
+            }
             if let lane = wanted ?? link.free.last {
                 link.free.removeAll { $0 == lane }
                 return lane
@@ -301,7 +331,12 @@ final class LiveSocket: @unchecked Sendable {
     private func exchange(_ request: LiveRequest, _ chain: Chain?, _ lane: String, _ link: Link, _ steering: LiveSteering?,
                           connectMs: Double, log: LiveRunLog?, onFirst: () -> Void, onLine: (String) -> Void) async throws -> Chain? {
         let encoding = nowMs()
-        let message = try request.message(chain: chain, lane: lane)
+        let message: Data
+        do { message = try request.message(chain: chain, lane: singleStream ? nil : lane) }
+        catch {
+            if singleStream { lock.withLock { link.lanes = 0 } }
+            throw error
+        }
         let encoded = nowMs()
         let (events, inbox) = AsyncThrowingStream<Event, Error>.makeStream()
         steering?.begin { [weak self] text in
@@ -309,7 +344,7 @@ final class LiveSocket: @unchecked Sendable {
         }
         let reused: Bool? = lock.withLock {
             guard link.state == .open, !Task.isCancelled else {
-                link.free.append(lane)
+                if singleStream { link.lanes = 0 } else { link.free.append(lane) }
                 return nil
             }
             (link.inboxes[lane], link.steerings[lane]) = (inbox, steering)
@@ -320,13 +355,16 @@ final class LiveSocket: @unchecked Sendable {
             try Task.checkCancellation()
             throw Retry(reason: "connection_lost", dropsLink: true)
         }
-        // From here on nothing that comes in late on this lane reaches anyone.
+        // A nameless reply can only be reused once its terminal event has actually been consumed.
+        var completed = false
         defer {
             let isFollowed = steering?.release() ?? false
             lock.withLock {
                 link.inboxes[lane] = nil
+                if singleStream && completed { link.lanes = 0 }
                 if !isFollowed, link.steerings[lane] === steering { link.steerings[lane] = nil }
             }
+            if singleStream && !completed { lose(link, "abandoned") }
         }
         log?.write("request_sent", ["transport": "ws", "host": request.options.provider.destinationHost,
                                     "reused": reused, "chained": chain != nil, "connect_ms": connectMs,
@@ -353,6 +391,7 @@ final class LiveSocket: @unchecked Sendable {
         do {
             for try await event in events {
                 clock.touch()
+                completed = LiveSteering.lastEvents.contains(event.fields["type"] as? String ?? "")
                 try Task.checkCancellation()
                 switch event.step {
                 case .commits: reply = LiveReply()
@@ -375,6 +414,7 @@ final class LiveSocket: @unchecked Sendable {
                 })
                 guard isWhole else { continue }
                 try steering?.finish()
+                if chain != nil { lock.withLock { missingChains = 0 } }
                 let pictures = (chain?.pictures ?? 0) + request.pictures(chained: chain != nil)
                 guard let id = reply.id, pictures < Self.maxPictures else { return nil }
                 return Chain(responseID: id, lane: lane, link: link.number, pictures: pictures, lines: reply.lines)
@@ -387,7 +427,7 @@ final class LiveSocket: @unchecked Sendable {
         } catch is Silence {
             lose(link, "no_answer")
             let isSteered = try steering?.cutOff() ?? false
-            throw reply.hasOutput || isSteered ? ProviderError.timeout : giveUp("no_answer")
+            throw reply.hasOutput || isSteered ? ProviderError.timeout : Unavailable(reason: "no_answer")
         }
         try Task.checkCancellation()
         throw ProviderError.streamEnded

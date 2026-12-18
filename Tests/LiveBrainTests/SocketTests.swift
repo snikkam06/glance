@@ -23,10 +23,10 @@ import SkySteerCore
         try? FileManager.default.removeItem(atPath: folder)
     }
 
-    private func start(options: LiveOptions = LiveOptions(), _ reply: @escaping FakeServer.Reply) throws -> LiveBrain {
+    private func start(options: LiveOptions = LiveOptions(), key: String = "k", _ reply: @escaping FakeServer.Reply) throws -> LiveBrain {
         server.reply = reply
         let (server, events, https) = (server!, events, https)
-        let brain = LiveBrain(options: options, key: "k", frames: frames, desktop: desktop, sink: sink, log: try LiveRunLog(folder: folder),
+        let brain = LiveBrain(options: options, key: key, frames: frames, desktop: desktop, sink: sink, log: try LiveRunLog(folder: folder),
                               onEvent: { events.add($0) }, reader: { _, _, first, line in
             _ = https.next()
             first()
@@ -50,6 +50,63 @@ import SkySteerCore
     }
 
     // MARK: Going on from the last reply
+
+    func testPlanUsesOneUnnamedStreamAndReusesTheConnection() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            if !request.lane.isEmpty { return request.fail(400, "unsupported_parameter", param: "stream_id") }
+            request.answer(request.number == 1 ? ["click 100 60"] : ["done"])
+        }
+        await run(brain, "Open the report")
+        XCTAssertEqual(https.count, 0)
+        XCTAssertEqual(server.opened, 1)
+        XCTAssertEqual(sink.actions.count, 1)
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertEqual(server.requests.last?.body["previous_response_id"] as? String, "resp-1")
+        XCTAssertTrue(server.requests.allSatisfy { $0.body["stream_id"] == nil })
+    }
+
+    func testIdenticalCaptureAfterWaitSkipsUploadOnlyWhenChained() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            switch request.number {
+            case 1: request.answer(["wait 10"])
+            case 2: request.fail(400, "previous_response_not_found")
+            default: request.answer(["done"])
+            }
+        }
+        await run(brain, "Wait for the spinner")
+        XCTAssertEqual(server.requests.map(\.pictures), [1, 0, 1])
+        XCTAssertNil(server.requests.last?.body["previous_response_id"])
+        XCTAssertEqual(https.count, 0)
+    }
+
+    func testSimilarButNewCaptureIsUploadedAfterWait() async throws {
+        let frames = frames, calm = Self.calm
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            if request.number == 1 {
+                frames.latest = makeFrame(id: 2, signature: calm)
+                request.answer(["wait 10"])
+            } else { request.answer(["done"]) }
+        }
+        await run(brain, "Wait for the spinner")
+        XCTAssertEqual(server.requests.map(\.pictures), [1, 1])
+        XCTAssertNotNil(server.requests.last?.body["previous_response_id"])
+    }
+
+    func testPlanRetiresAnUnfinishedSocketBeforeCorrection() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            if request.number == 1 { request.begin() } else { request.answer(["done"]) }
+        }
+        brain.submit("Open the report")
+        _ = await waitUntil { self.server.requests.count == 1 }
+        await run(brain, "Actually just check the title")
+        let abandoned = try XCTUnwrap(server.requests.first)
+        abandoned.say("click 100 60\n")
+        abandoned.end()
+        XCTAssertEqual(server.opened, 2)
+        XCTAssertEqual(https.count, 0)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertNil(server.requests.last?.body["previous_response_id"])
+    }
 
     func testTheSecondTurnSendsOnlyWhatIsNew() async throws {
         let brain = try start { request, _ in request.answer(request.number == 1 ? ["click 100 60", "key cmd+s"] : ["done"]) }
@@ -465,6 +522,18 @@ import SkySteerCore
 
     // MARK: Trouble
 
+    func testRepeatedMissingContextStopsTryingContinuationsButKeepsSocket() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            if request.body["previous_response_id"] != nil { return request.fail(400, "previous_response_not_found") }
+            request.answer(request.number < 6 ? ["click 100 60"] : ["done"])
+        }
+        await run(brain, "Advance through the slides")
+        XCTAssertEqual(server.requests.filter { $0.body["previous_response_id"] != nil }.count, 2)
+        XCTAssertEqual(server.opened, 1)
+        XCTAssertEqual(sink.actions.count, 3)
+        XCTAssertEqual(https.count, 0)
+    }
+
     func testAForgottenReplyIsReplacedByTheWholeContextOnce() async throws {
         let brain = try start { request, _ in
             switch request.number {
@@ -652,6 +721,46 @@ import SkySteerCore
         } catch { XCTAssertEqual(error as? ProviderError, .timeout) }
     }
 
+    func testSilentSubscriptionRecoversOnTheNextConnection() async throws {
+        let server = server!
+        server.reply = { request, _ in
+            if request.number == 2 { request.answer(["done"]) }
+        }
+        let socket = LiveSocket(timeouts: .init(firstEvent: 120), singleStream: true) { try server.connect() }
+        defer { socket.close() }
+        do {
+            _ = try await socket.respond(request(), log: nil, onFirst: {}, onLine: { _ in XCTFail("unexpected output") })
+            XCTFail("Expected fallback")
+        } catch { XCTAssertEqual((error as? LiveSocket.Unavailable)?.reason, "no_answer") }
+        let next = try await socket.respond(request(), log: nil, onFirst: {}, onLine: { _ in })
+        XCTAssertNotNil(next)
+        XCTAssertEqual(server.opened, 2)
+    }
+
+    func testPlanPreviewCannotBlockOrInjectIntoTheFinalRequest() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            if request.number == 1 { request.begin() } else { request.answer(["done"]) }
+        }
+        defer { brain.shutdown() }
+        let ticket = brain.gate.advance(held: true)
+        brain.holdForSpeech(ticket: ticket)
+        let revision = try XCTUnwrap(brain.gate.reviseSpeech(ticket))
+        brain.previewSpeech("Find the title in this document", ticket: ticket, revision: revision)
+        _ = await waitUntil { self.server.requests.count == 1 }
+        let preview = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual(server.openNow, 2)
+        let next = try XCTUnwrap(brain.gate.advance(from: ticket, accept: true))
+        brain.hearVoice("Find the title in this document", ticket: next, original: ticket, enabled: true)
+        _ = await waitUntil { !brain.isTaskOpen }
+        preview.say("key return\n")
+        preview.end()
+        XCTAssertTrue(events.saidDone())
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertEqual(server.opened, 2)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(https.count, 0)
+    }
+
     func testAHandshakeThatHangsIsGivenUpAndHurriedTheNextTime() async {
         server.hangs = true
         let socket = socket { $0.handshake = 400 }
@@ -722,7 +831,7 @@ final class FakeServer: @unchecked Sendable {
         }
 
         private func push(_ event: [String: Any]) {
-            channel.push(event.merging(["stream_id": lane]) { $1 })
+            channel.push(lane.isEmpty ? event : event.merging(["stream_id": lane]) { $1 })
         }
         func begin() { push(["type": "response.created", "response": ["id": "resp-\(number)"]]) }
         func say(_ text: String, item: String = "msg", part: Int = 0) {

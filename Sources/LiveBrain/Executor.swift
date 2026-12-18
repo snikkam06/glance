@@ -823,18 +823,27 @@ struct StepContext {
     private(set) var wokeEarly = false
     private var earlyWakes = 0
 
-    /// Waits for the screen to differ from `seen`, the one the model saw or the first key after `open_app` found, at most
-    /// `ms`. A screen that never rests must not use up every turn: after two early ends without another action in between,
-    /// one wait runs its full length.
+    /// A change invalidates the remaining lines immediately. Coalesce frames of a transition before
+    /// requesting the next decision. Continuous motion gets a bounded observation window, never a blind sleep.
     private func wait(_ ms: Int, seen: LiveFrame) async throws {
         wokeEarly = false
         let deadline = nowMs() + Double(ms)
         var checked = seen.id
         while true {
             try user()
-            if earlyWakes < 2, let latest = frames.latest, latest.id != checked {
+            if let latest = frames.latest, latest.id != checked {
                 checked = latest.id
                 if latest.differsMaterially(from: seen) {
+                    let quiet = [32.0, 50, 100, 140][min(earlyWakes, 3)]
+                    let limit = nowMs() + min(quiet * 3, max(0, deadline - nowMs()))
+                    var last = latest, since = nowMs()
+                    while nowMs() < limit, nowMs() - since < quiet {
+                        try await Task.sleep(for: .milliseconds(8))
+                        try user()
+                        if let next = frames.latest, next.id != last.id, next.differsMaterially(from: last) {
+                            (last, since) = (next, nowMs())
+                        }
+                    }
                     earlyWakes += 1
                     wokeEarly = true
                     return
@@ -842,7 +851,7 @@ struct StepContext {
             }
             let left = deadline - nowMs()
             guard left > 0 else { break }
-            try await Task.sleep(nanoseconds: UInt64(min(left, 20) * 1_000_000))
+            try await Task.sleep(for: .milliseconds(min(left, 12)))
         }
         earlyWakes = 0
     }

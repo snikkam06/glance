@@ -56,7 +56,7 @@ enum TraceSchema {
         // Why a request was sent again, or over HTTPS after all.
         "chain_missing", "connection_lost", "connection_limit", "tier_refused", "handshake", "no_answer", "not_supported",
         // Why a connection was closed, besides those above.
-        "idle", "age", "session_ended",
+        "idle", "age", "session_ended", "abandoned", "replaced",
         // Why a reply had nothing to run.
         "empty_reply", "text_only", "no_command",
     ])

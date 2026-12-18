@@ -72,10 +72,11 @@ public struct Sent: Sendable {
     private let reader: LiveReader
     /// The session's lasting connection. Nil means HTTPS for every request.
     private let socket: LiveSocket?
+    private let previewSocket: LiveSocket?
     /// What the next request may go on from instead of carrying the whole context.
     private var chain: LiveSocket.Chain?
-    /// The socket could not serve this task, so the rest of it stays on HTTPS.
-    private var socketFailed = false
+    /// After a transient fallback, reconnect alongside HTTPS. Only use the connection once ready.
+    private var recoveringSocket = false
 
     private var history: [[String: Any]] = []
     private var pending: [Words] = []
@@ -121,6 +122,9 @@ public struct Sent: Sendable {
     private var earlierScreens = EarlierScreens()
     /// Turns in a row that did nothing but bring another app to the front.
     private var idleSwitches = 0
+    /// A wait or a fresh screenshot is not a successful interaction with a moving target.
+    private var missedTargets = 0, idleWaits = 0
+    private static let maxMisses = 3, maxIdleWaits = 5
     /// The run the open task reports under. Changes with every instruction or correction.
     public private(set) var run = 0
 
@@ -130,7 +134,10 @@ public struct Sent: Sendable {
         (self.options, self.key, self.frames, self.desktop, self.gate, self.log, self.onEvent)
             = (options, key, frames, desktop, gate, log, onEvent)
         self.recorder = recorder
-        socket = options.provider.usesWebSocket ? connect.map { LiveSocket(log: log, connect: $0) } : nil
+        let plan = key == PlanAccess.reference
+        socket = options.provider.usesWebSocket ? connect.map { LiveSocket(log: log, singleStream: plan, connect: $0) } : nil
+        // A speculative observation must never consume or retire the warmed command connection.
+        previewSocket = plan && options.provider.usesWebSocket ? connect.map { LiveSocket(singleStream: true, connect: $0) } : nil
         let provider = options.provider
         let defaultSession = LiveAPI.session(for: provider)
         self.reader = reader ?? { request, log, first, line in
@@ -177,7 +184,7 @@ public struct Sent: Sendable {
         guard gate.currentSpeech(ticket, revision), pending.isEmpty, !stopRequested else { return }
         let flight = flights[ticket] ?? newFlight(ticket)
         flights[ticket] = flight
-        let options = options, socket = socket, key = key, read = reader
+        let options = options, socket = previewSocket ?? socket, key = key, read = reader
         let subject = (taskOpen ? ledger : interrupted?.ledger)?.subject
         flight.update(text, revision: revision) { words, frame in
             guard options.provider == .openAI, !Task.isCancelled else { return nil }
@@ -472,6 +479,7 @@ public struct Sent: Sendable {
         wake.continuation.finish()
         loop?.cancel()
         readerTask?.cancel()
+        previewSocket?.close()
         socket?.close()
         recorder?.flush()
     }
@@ -649,7 +657,7 @@ public struct Sent: Sendable {
         // Going on: what was sent before still has to be seen.
         if posted { unseen = [(0, .none)] }
         // A task starts from the text of earlier ones, never from their pictures.
-        (chain, socketFailed) = (nil, false)
+        (chain, recoveringSocket) = (nil, false)
         history = Array(history.suffix(12))
         var lookAt = posted ? lastInputAt.map { $0 + options.settle } : nil, click: ClickResult?, first = true, outdated = 0
         var turns = 0, limit = options.maxTurns
@@ -748,6 +756,14 @@ public struct Sent: Sendable {
                 return conclude(ending)
             }
             if stopRequested { break }
+            if pending.isEmpty, !mustHold {
+                if missedTargets >= Self.maxMisses {
+                    return conclude(.stuck("The target kept moving. Choose Continue when it settles."))
+                }
+                if idleWaits >= Self.maxIdleWaits {
+                    return conclude(.stuck("The screen has not changed. Choose Continue when it is ready."))
+                }
+            }
             if executor.heldBack >= 3, pending.isEmpty { return conclude(.stuck("The screen kept changing, so no key was pressed.")) }
             if verifying, pending.isEmpty {
                 looks += 1
@@ -862,6 +878,7 @@ public struct Sent: Sendable {
         // read-only visual history but discard any pending crop or plan for the old request.
         if !pending.isEmpty {
             (closeUp, scrolledFrom, idleSwitches) = (nil, nil, 0)
+            (missedTargets, idleWaits) = (0, 0)
             earlierScreens.afterCorrection = !ledger.instructions.isEmpty
             if !first, let subject = ledger.subject {
                 history.append(["role": "user", "content": "Task being updated: " + subject
@@ -921,7 +938,9 @@ public struct Sent: Sendable {
         turnCount += 1
         let log = taskLog?.scoped(["request": turnCount]), read = reader
         requestLog = log
-        let socket = socketFailed ? nil : socket, key = key, box = ReplyBox(), sending = request
+        let socket = recoveringSocket && self.socket?.isReady != true ? nil : self.socket
+        let allowReconnect = !recoveringSocket
+        let key = key, box = ReplyBox(), sending = request
         let bufferUntilStreamEnds = profile.bufferUntilStreamEnds
         streaming = true
         let turn = turnCount, run = self.run, started = nowMs()
@@ -949,8 +968,9 @@ public struct Sent: Sendable {
                     guard let socket else { throw LiveSocket.Unavailable(reason: "") }
                     box.chain = try await socket.respond(sending, log: log, onFirst: first, onLine: line)
                 } catch let problem as LiveSocket.Unavailable {
-                    if socket != nil {
+                    if let socket {
                         box.fellBack = true
+                        if allowReconnect, problem.reason == "handshake" || problem.reason == "no_answer" { socket.open() }
                         log?.write("transport_fallback", ["reason": problem.reason])
                     }
                     try Task.checkCancellation()
@@ -980,7 +1000,8 @@ public struct Sent: Sendable {
         var lineCount = 0, skipped = 0, refused = false, wokeUp = false, heldUp = false, noted = false, invalid: String?
         var switched = false, worked = false
         /// The last line was a wait that ended early while an app was opening. Only a key goes on after it.
-        var cutShort = false
+        var cutShort = false, onlyWaits = true
+        var movingPoints: [CGPoint] = []
         var lost: Error?
         do { for try await piece in pieces {
             // The user changed the plan, started speaking or stopped, so the rest of it must not run, whether or not it
@@ -1032,6 +1053,7 @@ public struct Sent: Sendable {
                 emit(LabEvent(.rejected, run: run, turn: turn, reason: .invalid, note: "The model wrote a command Open Voice Cursor could not read."))
                 break
             }
+            if step.name != "wait" { onlyWaits = false }
             if !profile.allowedCommands.contains(step.name) {
                 log?.write("line_rejected", ["name": step.name, "reason": CommandError.unsupportedValue, "line": lineCount, "utterance": utterance])
                 recorder?.record("line_rejected", task: taskCount,
@@ -1163,7 +1185,10 @@ public struct Sent: Sendable {
             if executor.posted != nil { posted = true }
             switch outcome {
             case .executed:
-                if step.name != "wait" { acted = true }
+                if step.name != "wait" {
+                    acted = true
+                    if step.name != "move" { missedTargets = 0 }
+                }
                 emit(LabEvent(.posted, run: run, turn: turn, frameID: frame.id, verb: step.verb,
                               ms: nowMs() - started, changed: outcome.changed))
             case .refused(let code, let message, let reason, let changed):
@@ -1172,6 +1197,10 @@ public struct Sent: Sendable {
                 if gate.isCurrent(run) {
                     emit(LabEvent(.rejected, run: run, turn: turn, frameID: frames.latest?.id, verb: step.verb, reason: reason,
                                   changed: changed, note: message))
+                }
+                if (reason == .staleTarget || reason == .windowChanged), step.command.isPointer, executor.posted == nil {
+                    missedTargets += 1
+                    movingPoints = step.coordinates.map { CGPoint(x: $0.0, y: $0.1) }
                 }
                 // Without a live takeover monitor nothing may be posted; asking the model again cannot fix that.
                 if reason == .listeningLost { stopTask(.listeningLost) }
@@ -1208,11 +1237,48 @@ public struct Sent: Sendable {
         } } catch { lost = error }
         // Speech without words leaves no other trace than a new run.
         var isVoid: Bool { readerTask.isCancelled || self.run != run || stopRequested || speaking || !pending.isEmpty || !gate.isCurrent(run) }
+        // Watch the refused patch locally while the reply finishes. Never reissue the missed command.
+        let tailDeadline = nowMs() + Self.replyTail
+        if !movingPoints.isEmpty, !isVoid, missedTargets < Self.maxMisses, !gate.isHolding {
+            let quiet = missedTargets == 1 ? 85.0 : 160.0
+            let until = nowMs() + quiet * 4
+            var reference = frames.latest, since = nowMs()
+            while !isVoid, nowMs() < until, nowMs() - since < quiet {
+                try await Task.sleep(for: .milliseconds(12))
+                guard let next = frames.latest, let old = reference, next.id != old.id else { continue }
+                let moved = movingPoints.contains {
+                    (QuickGuard.changedFraction(old, next, at: $0) ?? 0) > QuickGuard.maxChangedFraction
+                }
+                if moved || old.geometry != next.geometry || next.differsMaterially(from: old) {
+                    (reference, since) = (next, nowMs())
+                }
+            }
+            if missedTargets == 2 {
+                results.append("The target moved twice. Prefer a visible stable control or a known keyboard shortcut. Do not repeat the same point.")
+            }
+        }
+        // A standalone wait is a request to observe. On a static screen, combine repeated short polls
+        // locally. Do not lengthen a wait that precedes another command or a final verification.
+        if !isVoid, !verifying, onlyWaits, pacing.wait != nil, !wroteNote, ending == nil, lost == nil,
+           !wokeUp, !refused, !gate.isHolding, frame.signature.count == Signature.columns * Signature.rows {
+            let observation = min(1200.0, Double(idleWaits) * 400)
+            let deadline = min(nowMs() + 650, started + observation)
+            while !isVoid, nowMs() < deadline, let latest = frames.latest, !latest.differsMaterially(from: frame) {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            if !isVoid, let latest = frames.latest, !latest.differsMaterially(from: frame),
+               frames.checkedAt >= started {
+                idleWaits += 1
+                results.append("No visible change after waiting. If the needed control is available, proceed now.")
+                if idleWaits >= 2 {
+                    results.append("Use another approach if possible. Only wait again for visible activity in progress.")
+                }
+            } else { idleWaits = 0 }
+        } else { idleWaits = 0 }
         // The rest of a reply that was dropped is usually a few words away. Once it is in, the next request can go on from it
         // and the model keeps every picture it has seen; a reply cut off here would cost it all of them.
-        if refused || wokeUp, !heldUp, socket != nil, lost == nil, ending == nil, !isVoid {
-            let end = nowMs() + Self.replyTail
-            while streaming, box.chain == nil, !box.fellBack, nowMs() < end, !isVoid {
+        if refused || wokeUp, !heldUp, socket != nil, lost == nil, ending == nil, !isVoid, missedTargets < Self.maxMisses {
+            while streaming, box.chain == nil, !box.fellBack, nowMs() < tailDeadline, !isVoid {
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
         }
@@ -1239,12 +1305,15 @@ public struct Sent: Sendable {
             emptyReplies = 0
         }
         if !said.isEmpty { history.append(["role": "assistant", "content": said.joined(separator: "\n")]) }
-        if box.fellBack { socketFailed = true }
+        if socket != nil { recoveringSocket = box.fellBack }
         // The next request may carry only what is new if the model's own memory of this turn is what happened: a whole reply,
         // with every line of it run or said to be not done.
         if commands > 0, commands == lineCount, lost == nil, !heldUp, !isVoid, var next = box.chain,
            next.lines == lineCount || next.lines > lineCount && (refused || wokeUp) {
             if refused, next.lines > lineCount { results.append("The lines after that one did not run.") }
+            if idleWaits > 0, request.detail == nil {
+                next.waitFrame = LiveSocket.WaitFrame(frame)
+            }
             next.from = history.count
             chain = next
         }

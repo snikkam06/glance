@@ -249,13 +249,74 @@ import SkySteerCore
     func testAScreenThatNeverRestsDoesNotUseUpEveryTurn() async throws {
         let frames = FakeFrames(makeFrame(id: 2, signature: Self.signature(changedCells: 40))), gate = LiveGate(), desktop = FakeDesktop()
         let executor = Executor(sink: RecordingSink(), gate: gate, desktop: desktop, frames: frames)
+        let start = nowMs()
         var early: [Bool] = []
         for _ in 0..<4 {
             let context = StepContext(run: gate.ticket, turn: 1, frame: makeFrame(id: 1, signature: Self.calm), windows: desktop.windowList)
             _ = await executor.perform(try Step(line: "wait 60"), context)
             early.append(executor.wokeEarly)
         }
-        XCTAssertEqual(early, [true, true, false, true])
+        XCTAssertEqual(early, [true, true, true, true], "no changed screen may release a preplanned click")
+        XCTAssertGreaterThanOrEqual(nowMs() - start, 180, "successive changes are coalesced locally")
+    }
+
+    func testIdenticalScreenWaitLoopPausesAndCanContinue() async {
+        let sink = RecordingSink(), events = Collector(), frames = FakeFrames(makeFrame(id: 1, signature: Self.calm))
+        let (brain, calls) = self.brain(lines: Array(repeating: ["wait 1"], count: 5) + [["done"]],
+                                        frames: frames, sink: sink, events: events)
+        brain.submit("Wait for this page")
+        _ = await waitUntil(6) { !brain.isTaskOpen }
+        XCTAssertEqual(calls.count, 5)
+        XCTAssertEqual(events.events.last?.reason, .stuck)
+        XCTAssertTrue(brain.canContinue)
+        brain.continueTask()
+        _ = await waitUntil { events.saidDone() }
+        XCTAssertEqual(calls.count, 6)
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testThirdWaitStillReactsToAReadyScreen() async throws {
+        let frames = FakeFrames(makeFrame(id: 2, signature: Self.signature(changedCells: 40)))
+        let gate = LiveGate(), desktop = FakeDesktop()
+        let executor = Executor(sink: RecordingSink(), gate: gate, desktop: desktop, frames: frames)
+        let context = StepContext(run: gate.ticket, turn: 1, frame: makeFrame(id: 1, signature: Self.calm), windows: desktop.windowList)
+        for _ in 0..<2 { _ = await executor.perform(try Step(line: "wait 150"), context) }
+        let start = nowMs()
+        _ = await executor.perform(try Step(line: "wait 1500"), context)
+        XCTAssertTrue(executor.wokeEarly)
+        XCTAssertLessThan(nowMs() - start, 500)
+    }
+
+    func testRepeatedStaleClicksHaveABudgetEvenWithWaitsBetweenThem() async {
+        let sink = RecordingSink(), events = Collector(), frames = FakeFrames(makeFrame(id: 1))
+        let script = Array(repeating: [["click 100 60", "key return"], ["wait 1"]], count: 6).flatMap { $0 }
+        let (brain, calls) = self.brain(lines: script, frames: frames, sink: sink, events: events, beforeLines: { call in
+            if call % 2 == 1 { frames.latest = makeFrame(id: call + 1, fill: call % 4 == 1 ? 200 : 100) }
+        })
+        brain.submit("Press the moving button")
+        _ = await waitUntil { !brain.isTaskOpen }
+        XCTAssertEqual(calls.count, 5)
+        XCTAssertEqual(events.events.last?.reason, .stuck)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertTrue(brain.canContinue)
+    }
+
+    func testStaleTargetSettlesBeforeNextRequest() async {
+        let sink = RecordingSink(), events = Collector(), frames = FakeFrames(makeFrame(id: 1))
+        let (brain, calls) = self.brain(lines: [["click 100 60"], ["click 20 20"]], frames: frames,
+                                        sink: sink, events: events, beforeLines: { call in
+            if call == 1 { frames.latest = makeFrame(id: 2, fill: 200) }
+        })
+        brain.submit("Click the button")
+        _ = await waitUntil { events.kinds().contains(.rejected) }
+        for id in 3...6 {
+            try? await Task.sleep(for: .milliseconds(30))
+            frames.latest = makeFrame(id: id, fill: id % 2 == 1 ? 100 : 200)
+        }
+        XCTAssertEqual(calls.count, 1, "do not send the animation to the model again")
+        _ = await waitUntil { events.saidDone() }
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: 20, y: 20), count: 1)])
+        XCTAssertEqual(calls.count, 3)
     }
 
     func testStopInterruptsAWait() async {

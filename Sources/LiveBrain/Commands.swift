@@ -429,6 +429,9 @@ public enum LivePrompt {
     only when the instruction asks for it, and only once.
     Reply only with commands, one per line, no other text. Each line runs as soon as it is complete. At most 6 lines, \
     then you receive a new image; stop earlier when the next command depends on seeing the result.
+    Prefer open_app and known shortcuts over menus. Group predictable steps like focus, type and Return in one reply \
+    when the target is certain. Stop before using a control that has not appeared yet. The app automatically watches \
+    for screen changes after input. Omit routine waits and only wait while a necessary result is visibly pending.
     A result that says sent means macOS took the input, not that it worked: the next image tells. When the instruction is \
     complete, the last line is done. If you write done right after a command, you get one more image to check it.
     Instructions often come from speech recognition. Words may be misheard: use the screen to tell what was meant. \
