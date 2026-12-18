@@ -7,20 +7,56 @@ enum SpeedProbe {
     static let resultKey = "lastPlanSpeedCheck"
 
     static func run(models: [String], selected: String) async -> String {
-        var pairs: [(String, ServiceSpeed)] = [(selected, .fast)]
+        var pairs: [(String, ServiceSpeed)] = [(selected, .standard), (selected, .fast)]
         if let ultra = ServiceSpeed.ultraModels.first(where: models.contains) {
             if ultra != selected { pairs.append((ultra, .fast)) }
             pairs.append((ultra, .ultrafast))
         } else {
             pairs.append((selected, .ultrafast))
         }
-        var results: [String] = []
+        let ws = await test(selected, .fast)
+        var results = ["WebSocket · Fast → " + ws]
         for (model, speed) in pairs {
-            let value = await test(model, speed)
+            let value = await http(model, speed)
             results.append("\(model) · \(speed.label) → \(value)")
             UserDefaults.standard.set(results.joined(separator: "\n"), forKey: resultKey)
         }
         return results.joined(separator: "\n")
+    }
+
+    private static func http(_ model: String, _ speed: ServiceSpeed) async -> String {
+        do {
+            let url = URL(string: "https://api.openai.com/v1/responses")!
+            var request = URLRequest(url: url, timeoutInterval: 30)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let token = try PlanAccess.shared.bearer(PlanAccess.reference, url: url)
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            var body: [String: Any] = [
+                "model": model, "store": false, "stream": true,
+                "reasoning": ["effort": "low"], "instructions": "Reply with OK only.",
+                "input": [["role": "user", "content": "Connection test."]]
+            ]
+            if speed != .standard { body["service_tier"] = speed.rawValue }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (head, stream) = try await URLSessionTransport.shared.open(request)
+            var data = Data()
+            for try await chunk in stream {
+                data.append(chunk)
+                guard data.count < 524288 else { return "Oversize response" }
+            }
+            let text = String(decoding: data, as: UTF8.self)
+            guard head.status == 200 else {
+                return "HTTP \(head.status)" + (text.contains("service_tier") ? " (service_tier)" : "")
+            }
+            for line in text.split(separator: "\n") where line.hasPrefix("data:") {
+                guard let event = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any],
+                      event["type"] as? String == "response.completed",
+                      let response = event["response"] as? [String: Any] else { continue }
+                return ServiceSpeed.reported(response["service_tier"] as? String)
+            }
+            return "Incomplete"
+        } catch { return "Connection failed" }
     }
 
     private static func test(_ model: String, _ speed: ServiceSpeed) async -> String {
@@ -33,7 +69,7 @@ enum SpeedProbe {
             defer { timeout.cancel(); socket.close() }
             try await socket.opened()
             let body: [String: Any] = [
-                "type": "response.create", "stream_id": "lane-1", "model": model, "store": false,
+                "type": "response.create", "model": model, "store": false,
                 "service_tier": speed.rawValue, "reasoning": ["effort": "low"],
                 "instructions": "Reply with OK only.",
                 "input": [["role": "user", "content": "Connection test."]]
@@ -48,7 +84,11 @@ enum SpeedProbe {
                     return ServiceSpeed.reported(response?["service_tier"] as? String)
                 case "error", "response.failed", "response.incomplete":
                     let error = (fields["error"] ?? response?["error"]) as? [String: Any]
-                    let code = error?["code"] as? String ?? "rejected"
+                    let code = error?["code"] as? String ?? error?["type"] as? String ?? "rejected"
+                    let detail = error?["message"] as? String ?? ""
+                    for key in ["service_tier", "stream_id", "model", "instructions", "input", "stream", "WebSocket"] {
+                        if detail.contains(key) { return "Rejected (" + key + ")" }
+                    }
                     return code.range(of: "^[a-z_]{1,64}$", options: .regularExpression) == nil ? "Rejected" : code
                 default: continue
                 }
