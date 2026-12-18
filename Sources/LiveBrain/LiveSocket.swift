@@ -11,8 +11,13 @@ struct LiveRequest: @unchecked Sendable {
     /// What is in front and has the keyboard, in fixed technical names.
     var focus = ""
     var planningOnly = false
+    var probeOnly = false
 
     private func configure(_ body: inout [String: Any]) {
+        if probeOnly {
+            body["instructions"] = "Repeat only the last color requested by the user in uppercase. No other words."
+            return
+        }
         guard planningOnly else { return }
         body["instructions"] = """
         The user is still speaking. Analyze only the visible interface relevant to the unfinished request.
@@ -122,6 +127,7 @@ final class LiveSocket: @unchecked Sendable {
     private let log: LiveRunLog?
     private let steers: Bool
     private let singleStream: Bool
+    private let keepWarm: Bool
     private let lock = NSLock()
     private var link: Link?, count = 0, closed = false
     /// The last handshake failed, so the next one gets little time before HTTPS takes over.
@@ -131,9 +137,10 @@ final class LiveSocket: @unchecked Sendable {
     /// Why this server does not answer on the socket at all. Nothing more is tried on it in this session.
     private var unusable: String?
 
-    init(timeouts: Timeouts = Timeouts(), log: LiveRunLog? = nil, steers: Bool = false, singleStream: Bool = false,
+    init(timeouts: Timeouts = Timeouts(), log: LiveRunLog? = nil, steers: Bool = false, singleStream: Bool = false, keepWarm: Bool = false,
          connect: @escaping @Sendable () throws -> any ResponsesChannel) {
         self.singleStream = singleStream
+        self.keepWarm = keepWarm
         (self.timeouts, self.log, self.steers, self.connect) = (timeouts, log, steers, connect)
     }
 
@@ -362,9 +369,12 @@ final class LiveSocket: @unchecked Sendable {
             lock.withLock {
                 link.inboxes[lane] = nil
                 if singleStream && completed { link.lanes = 0 }
-                if !isFollowed, link.steerings[lane] === steering { link.steerings[lane] = nil }
+                if singleStream || !isFollowed, link.steerings[lane] === steering { link.steerings[lane] = nil }
             }
-            if singleStream && !completed { lose(link, "abandoned") }
+            if singleStream && !completed {
+                lose(link, "abandoned")
+                if keepWarm, Task.isCancelled { open() }
+            }
         }
         log?.write("request_sent", ["transport": "ws", "host": request.options.provider.destinationHost,
                                     "reused": reused, "chained": chain != nil, "connect_ms": connectMs,
@@ -391,7 +401,7 @@ final class LiveSocket: @unchecked Sendable {
         do {
             for try await event in events {
                 clock.touch()
-                completed = LiveSteering.lastEvents.contains(event.fields["type"] as? String ?? "")
+                completed = LiveSteering.lastEvents.contains(event.fields["type"] as? String ?? "") && event.step == .goesOn
                 try Task.checkCancellation()
                 switch event.step {
                 case .commits: reply = LiveReply()

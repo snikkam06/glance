@@ -1,0 +1,210 @@
+import XCTest
+import Providers
+import SkySteerCore
+@testable import LiveBrain
+
+@MainActor final class LiveModeTests: XCTestCase {
+    private let desktop = FakeDesktop(), sink = RecordingSink(), events = Collector()
+    private let calls = Counter(), metrics = LivePerformance()
+    private let calm = Array(repeating: UInt8(100), count: Signature.columns * Signature.rows)
+    private let point = CGPoint(x: 85, y: 55)
+
+    private func start(_ replies: [[String]], live: Bool = true) -> LiveBrain {
+        var config = LiveOptions()
+        config.liveMode = live
+        config.maxTurns = 6
+        let calls = calls
+        let brain = LiveBrain(options: config, key: "offline", frames: FakeFrames(makeFrame(id: 1, signature: calm)),
+                              desktop: desktop, sink: sink, log: nil, onEvent: events.add, reader: { _, _, first, line in
+            let n = calls.next()
+            first()
+            for item in n <= replies.count ? replies[n - 1] : ["done"] { line(item) }
+        }, performance: metrics)
+        brain.start()
+        brain.submit("Use the specified controls")
+        return brain
+    }
+
+    private func finish(_ brain: LiveBrain, line: UInt = #line) async {
+        let ended = await waitUntil(4) { !brain.isTaskOpen }
+        XCTAssertTrue(ended, line: line)
+        brain.shutdown()
+    }
+
+    func testPromptAndParser() {
+        XCTAssertFalse(LivePrompt.instructions.contains("click_label"))
+        XCTAssertTrue(LivePrompt.liveInstructions.contains("click_label"))
+        XCTAssertFalse(LivePrompt.liveInstructions.contains("Stop before using a control"))
+        XCTAssertEqual(LiveCondition("click_label Show More"), .click("Show More"))
+        XCTAssertEqual(LiveCondition("await_text All done"), .text("All done"))
+        XCTAssertEqual(LiveCondition("await_field extra"), .invalid)
+        XCTAssertEqual(LiveCondition("click_label"), .invalid)
+        XCTAssertEqual(LiveCondition("await_script hello"), .invalid)
+        XCTAssertNil(LiveCondition("type click_label Label"))
+    }
+
+    func testLocalClickRequiresOneVisibleAndAccessibleTarget() async {
+        desktop.matches = [point]
+        await finish(start([["click_label Open"]]))
+        XCTAssertEqual(sink.actions, [.click(point, count: 1)])
+        XCTAssertEqual(metrics.localActions, 1)
+        XCTAssertEqual(metrics.requests, 2)
+        XCTAssertNotNil(metrics.duration)
+    }
+
+    func testDisabledModeDoesNotRunConditionOrItsDependents() async {
+        desktop.matches = [point]
+        await finish(start([["click_label Open", "key return"]], live: false))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(metrics.requests, 0)
+    }
+
+    func testAmbiguousLabelDropsTrailingInput() async {
+        desktop.matches = [point, CGPoint(x: 20, y: 20)]
+        await finish(start([["click_label Open", "key return"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertFalse(events.saidDone())
+    }
+
+    func testReplacedElementWithIdenticalTitleIsRefused() async {
+        desktop.matches = [point]
+        desktop.targets = [known("Open"), known("Open")]
+        await finish(start([["click_label Open", "key return"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testReplacementWindowWhileRecognizingCannotReceiveInput() async {
+        desktop.matches = [point]
+        desktop.onRecognition = { [desktop] in
+            desktop.windowList = [WindowStamp(id: 99, pid: 42, bounds: desktop.display(), isOwn: false)]
+        }
+        await finish(start([["click_label Open", "key return"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testUnseenResultRequiresNewReadOnlyTurnBeforeAnswer() async {
+        desktop.matches = [point]
+        await finish(start([["click_label Open", "answer Predicted"], ["answer Verified"]]))
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(sink.actions.count, 1)
+        XCTAssertEqual(events.events.filter { $0.kind == .answered }.compactMap { $0.note }, ["Verified"])
+    }
+
+    func testPartialConditionsCannotMaskRepeatedFailures() async {
+        desktop.matches = [point, CGPoint(x: 15, y: 35)]
+        await finish(start(Array(repeating: ["await_field", "click_label Open", "key return"], count: 5)))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testFieldConditionCannotAuthorizeCoordinateInput() async {
+        await finish(start([["await_field", "click 70 60", "type hello"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testPasswordFieldNeverSatisfiesCondition() async {
+        desktop.focused = known("Secret", role: "AXTextField", isPassword: true)
+        await finish(start([["await_field", "type hello"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testReadyTextField() async {
+        await finish(start([["await_field", "type hello"]]))
+        XCTAssertEqual(sink.actions, [.text("hello")])
+        XCTAssertEqual(metrics.localActions, 1)
+    }
+
+    func testBrowserConditionRejectsEditor() async {
+        let frame = makeFrame(id: 1, signature: calm)
+        let result = await LiveBrain.resolve(.browser, frames: FakeFrames(frame), desktop: desktop, expectedPID: 42,
+                                              geometry: frame.geometry, earliest: nil, valid: { true }, timeout: 35)
+        guard case .unavailable = result else { return XCTFail("Editor is not a browser") }
+        desktop.front = (42, "com.apple.Safari")
+        let ready = await LiveBrain.resolve(.browser, frames: FakeFrames(frame), desktop: desktop, expectedPID: 42,
+                                             geometry: frame.geometry, earliest: nil, valid: { true })
+        guard case .ready = ready else { return XCTFail("Browser in front") }
+    }
+
+    func testStopWhileWaitingForTextInvalidatesInput() async {
+        let scanned = Counter()
+        desktop.onRecognition = { _ = scanned.next() }
+        let brain = start([["click_label Open", "key return"]])
+        let observed = await waitUntil { scanned.count > 0 }
+        XCTAssertTrue(observed)
+        brain.stopTask()
+        desktop.matches = [point]
+        try? await Task.sleep(for: .milliseconds(100))
+        await finish(brain)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testConditionalObservationEndsTheTurnBeforeInput() async {
+        desktop.matches = [point]
+        await finish(start([["await_text Open", "key return"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testRepeatsReplanOnceThenPause() async {
+        await finish(start(Array(repeating: ["key down"], count: 5)))
+        XCTAssertEqual(calls.count, 4)
+        XCTAssertEqual(metrics.repeats, 2)
+        XCTAssertEqual(sink.actions.count, 2)
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testSceneClockAndNavigationCycles() {
+        let first = makeFrame(id: 1, signature: calm)
+        let second = makeFrame(id: 2, signature: calm.map { $0 + 60 })
+        let clock = SceneClock()
+        clock.see(first)
+        clock.see(second)
+        clock.see(first)
+        clock.see(makeFrame(id: 3, signature: second.signature))
+        XCTAssertEqual(clock.current.changed, second.capturedAt)
+        XCTAssertEqual(clock.current.samples, 2)
+        func entry(_ frame: LiveFrame) -> ProgressWatch.Entry {
+            .init(action: .click(x: 80, y: 50, .left), pid: 42, window: 1, focus: nil,
+                  image: frame.signature, geometry: frame.geometry)
+        }
+        var watch = ProgressWatch()
+        for item in [first, second, first, second] {
+            XCTAssertFalse(watch.repeats(entry(item)))
+            watch.sent(entry(item))
+        }
+        XCTAssertTrue(watch.repeats(entry(first)))
+        XCTAssertFalse(watch.repeats(entry(second)))
+    }
+
+    func testSyntheticTwoButtonTaskWithLocalVision() async {
+        // Hold model time fixed. Only the in-memory screen can receive these clicks.
+        for live in [false, true] {
+            let screen = BenchmarkScreen(), desktop = BenchmarkDesktop(screen)
+            var config = LiveOptions()
+            config.liveMode = live
+            config.maxTurns = 4
+            let calls = Counter(), events = Collector(), metrics = LivePerformance()
+            let replies = live ? [["click 280 300", "click_label Finish"], ["done"]]
+                               : [["click 280 300"], ["click 680 300"], ["done"]]
+            let brain = LiveBrain(options: config, key: "offline", frames: screen, desktop: desktop,
+                                  sink: screen, log: nil, onEvent: events.add, reader: { _, _, first, line in
+                let n = calls.next()
+                try await Task.sleep(for: .milliseconds(150))
+                first()
+                for item in n <= replies.count ? replies[n - 1] : ["done"] { line(item) }
+            }, performance: metrics)
+            brain.start()
+            let start = nowMs()
+            brain.submit("Use the specified controls")
+            await finish(brain)
+            print("Two buttons live=\(live) elapsed_ms=\(Int(nowMs() - start)) requests=\(calls.count)")
+            XCTAssertEqual(screen.result.step, 2)
+            XCTAssertEqual(screen.result.errors, 0)
+            XCTAssertEqual(calls.count, live ? 2 : 3)
+            XCTAssertEqual(metrics.localActions, live ? 1 : 0)
+            XCTAssertTrue(events.saidDone())
+        }
+    }
+}

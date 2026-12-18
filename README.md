@@ -1,5 +1,9 @@
 > **ChatGPT and local voice fork** — Build this branch from source. Download links and benchmark results below refer to the upstream release. Allow Microphone and Speech Recognition for on-device dictation. If recognition is unavailable, use typing. ChatGPT requires a supported plan and consent to share usage. Choose API key only for separately billed usage. On a fresh install Terra starts at **none** for speed. Raise effort for harder tasks.
 
+### Live Mode
+
+[Live Mode](docs/live-mode.md) is on by default when using a ChatGPT subscription. While Execute is active, the app watches for screen changes locally and sends selected images and text to the model. Audio stays on the Mac. A short sequence can continue locally when the requested control appears. Open **Live Performance** in Settings to see timings and connection status. End Execute before changing modes.
+
 ### Act while speaking
 
 In this fork, **Act while speaking** is on by default in Settings for ChatGPT and API key sessions. Start Now still enables real control. Both the talk key and hands-free mode use Apple on-device speech recognition. Audio stays in memory on the Mac.

@@ -35,6 +35,12 @@ final class RecordingSink: InputSink, @unchecked Sendable {
 
 @MainActor final class FakeDesktop: LiveDesktop {
     var targets: [LiveTarget] = []
+    var matches: [CGPoint] = []
+    var onRecognition: (() -> Void)?
+    func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] {
+        onRecognition?()
+        return matches
+    }
     private let plain = known("Open")
     lazy var focused = known("", role: "AXTextField")
     var displayRect = CGRect(x: 0, y: 0, width: 200, height: 120)

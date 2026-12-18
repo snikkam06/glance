@@ -2,6 +2,7 @@ import Foundation
 import Providers
 
 public struct LiveOptions: Sendable {
+    public var liveMode = false
     public var provider: ModelProvider = .openAI
     public var model = "gpt-6.1-terra"
     public var effort = "low"
@@ -86,6 +87,7 @@ enum LiveAPI {
         }
         var body: [String: Any] = ["model": options.model, "stream": true, "store": false, "instructions": LivePrompt.instructions,
                                    "input": memory + history + [words, screen].compactMap { $0 }, "reasoning": ["effort": options.effort]]
+        if options.liveMode { body["instructions"] = LivePrompt.liveInstructions }
         // Check Model has already found out whether this host takes the tier for this model.
         if !TierMemory.isUnsupported(TierMemory.key(host: URL(string: options.baseURL)?.host, model: options.model, tier: options.tier)) {
             body["service_tier"] = options.tier

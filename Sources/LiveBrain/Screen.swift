@@ -182,6 +182,8 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
     private var ended = false
     private var geometry = LiveGeometry(display: .zero, pixels: .zero)
     private let scaler = FrameScaler()
+    let scene = SceneClock()
+    private var observes = false
     private let originals = OriginalStore()
     private let onFailure: @Sendable () -> Void
 
@@ -190,7 +192,8 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
     public var latest: LiveFrame? { lock.withLock { newest } }
     public var checkedAt: Double { lock.withLock { checked } }
 
-    public func start(longEdge: CGFloat = 1280, fps: Int32 = 30) async throws {
+    public func start(longEdge: CGFloat = 1280, fps: Int32 = 30, observe: Bool = false) async throws {
+        observes = observe
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
             throw Rejection.displayChanged
@@ -271,6 +274,7 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
     func accept(_ buffer: CVPixelBuffer, geometry: LiveGeometry, capturedAt: Double, from source: AnyObject?) {
         let next = lock.withLock { !ended && self.source === source ? nextID + 1 : nil }
         guard let next, let frame = scaler.frame(id: next, from: buffer, geometry: geometry, capturedAt: capturedAt) else { return }
+        if observes { scene.see(frame) }
         // `newest` is replaced first, so a frame nobody else refers to gives its original back before any are counted.
         lock.withLock {
             guard !ended, self.source === source else { return }

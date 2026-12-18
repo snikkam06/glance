@@ -124,20 +124,28 @@ public struct Sent: Sendable {
     private var idleSwitches = 0
     /// A wait or a fresh screenshot is not a successful interaction with a moving target.
     private var missedTargets = 0, idleWaits = 0
+    private var progress = ProgressWatch()
+    private let performance: LivePerformance?
+    private var liveBefore: LiveFrame?
+    private var livePost: Double?
+    private var previousBatch: [LiveCommand] = []
+    private var batchCount = 0
     private static let maxMisses = 3, maxIdleWaits = 5
     /// The run the open task reports under. Changes with every instruction or correction.
     public private(set) var run = 0
 
     public init(options: LiveOptions, key: String, frames: LiveFrameSource, desktop: LiveDesktop, sink: any InputSink,
                 gate: LiveGate = LiveGate(), log: LiveRunLog?, onEvent: @escaping (LabEvent) -> Void, reader: LiveReader? = nil,
-                connect: (@Sendable () throws -> any ResponsesChannel)? = nil, recorder: SessionRecorder? = nil) {
+                connect: (@Sendable () throws -> any ResponsesChannel)? = nil, recorder: SessionRecorder? = nil,
+                performance: LivePerformance? = nil) {
         (self.options, self.key, self.frames, self.desktop, self.gate, self.log, self.onEvent)
             = (options, key, frames, desktop, gate, log, onEvent)
         self.recorder = recorder
+        self.performance = options.liveMode ? performance : nil
         let plan = key == PlanAccess.reference
-        socket = options.provider.usesWebSocket ? connect.map { LiveSocket(log: log, singleStream: plan, connect: $0) } : nil
+        socket = options.provider.usesWebSocket ? connect.map { LiveSocket(log: log, singleStream: plan, keepWarm: options.liveMode, connect: $0) } : nil
         // A speculative observation must never consume or retire the warmed command connection.
-        previewSocket = plan && options.provider.usesWebSocket ? connect.map { LiveSocket(singleStream: true, connect: $0) } : nil
+        previewSocket = plan && options.provider.usesWebSocket ? connect.map { LiveSocket(steers: options.liveMode, singleStream: true, connect: $0) } : nil
         let provider = options.provider
         let defaultSession = LiveAPI.session(for: provider)
         self.reader = reader ?? { request, log, first, line in
@@ -165,6 +173,7 @@ public struct Sent: Sendable {
     public func start() {
         guard loop == nil else { return }
         log?.write("session_started", ["build": BuildInfo.revision])
+        performance?.attach(socket)
         socket?.open()
         loop = Task { [weak self] in await self?.runLoop() }
     }
@@ -186,20 +195,29 @@ public struct Sent: Sendable {
         flights[ticket] = flight
         let options = options, socket = previewSocket ?? socket, key = key, read = reader
         let subject = (taskOpen ? ledger : interrupted?.ledger)?.subject
-        flight.update(text, revision: revision) { words, frame in
+        flight.update(text, revision: revision, live: options.liveMode, socket: socket) { words, frame, steering in
             guard options.provider == .openAI, !Task.isCancelled else { return nil }
             let context = subject.map { "Task being updated (reference only): \($0)\n" } ?? ""
-            var request = LiveRequest(options: options, history: [["role": "user", "content": context + words]], frame: frame, chain: nil)
+            let preview = options.liveMode ? await Task.detached { frame.overview() }.value : frame
+            guard !Task.isCancelled else { return nil }
+            var request = LiveRequest(options: options, history: [["role": "user", "content": context + words]], frame: preview, chain: nil)
             request.planningOnly = true
             var observation: String?
-            let line: (String) -> Void = { if observation == nil { observation = String($0.prefix(280)) } }
+            var receivedRevision = -1
+            let line: (String) -> Void = {
+                let revision = steering?.revision ?? 0
+                if receivedRevision != revision {
+                    receivedRevision = revision
+                    observation = String($0.prefix(280))
+                }
+            }
             do {
                 if let socket {
-                    _ = try await socket.respond(request, log: nil, onFirst: {}, onLine: line)
+                    _ = try await socket.respond(request, steering: steering, log: nil, onFirst: {}, onLine: line)
                 } else {
                     try await read(request.http(key: key), nil, {}, line)
                 }
-                return observation
+                return receivedRevision == (steering?.revision ?? 0) ? observation : nil
             } catch { return nil } // Optional. Never postpone the actual instruction or retry over another transport.
         }
     }
@@ -370,6 +388,7 @@ public struct Sent: Sendable {
         taskEnded = false
         taskLog = log?.scoped(["task": taskCount])
         let start = pending.first.map { $0.sent?.at ?? $0.at } ?? nowMs()
+        performance?.begin(start)
         taskLog?.write("task_started", ["sent_ms": start, "wall_ms": Self.wallMs(at: start), "dry_run": false])
         let answering = interrupted != nil ? askedQuestion : nil
         askedQuestion = nil
@@ -380,6 +399,8 @@ public struct Sent: Sendable {
     private func closeTask(_ outcome: String, reason: Rejection? = nil, failure: String? = nil, note: String? = nil) {
         guard !taskEnded else { return }
         taskEnded = true
+        performance?.finish()
+        (livePost, liveBefore, previousBatch, progress) = (nil, nil, [], ProgressWatch())
         recorder?.record("task_ended", task: taskCount, Self.recordedEnd(outcome, reason: reason, failure: failure, note: note))
         var fields: [String: Any] = ["outcome": outcome]
         fields["reason"] = reason?.rawValue
@@ -479,6 +500,7 @@ public struct Sent: Sendable {
         wake.continuation.finish()
         loop?.cancel()
         readerTask?.cancel()
+        performance?.stop()
         previewSocket?.close()
         socket?.close()
         recorder?.flush()
@@ -671,8 +693,15 @@ public struct Sent: Sendable {
                 while mustHold { try await Task.sleep(nanoseconds: 10_000_000) }
                 if stopRequested { break }
                 // After a switch to another app the picture counts once its window has stopped moving.
-                frame = if !first, executor.hasSwitchedApp(in: turnCount) { await frames.still() }
-                    else if let lookAt { await frames.settled(at: lookAt, after: click) } else { frames.latest }
+                if options.liveMode, pending.isEmpty, let input = livePost, let before = liveBefore {
+                    let ticket = run, gate = gate
+                    frame = await frames.ready(after: input, since: before, settle: options.settle,
+                                               switched: executor.hasSwitchedApp(in: turnCount),
+                                               valid: { gate.isCurrent(ticket) })
+                } else if !first, executor.hasSwitchedApp(in: turnCount) { frame = await frames.still() }
+                else if let lookAt { frame = await frames.settled(at: lookAt, after: click) }
+                else { frame = frames.latest }
+                (liveBefore, livePost) = (nil, nil)
             } while mustHold
             if stopRequested { break }
             guard let frame else { throw Rejection.streamStalled }
@@ -728,6 +757,15 @@ public struct Sent: Sendable {
                     pushBack()
                     continue
                 }
+                if options.liveMode, case .answered = ending, !unseen.isEmpty {
+                    // A model can predict the result of a local sequence in the same reply. It has
+                    // not yet seen the outcome, so withhold that answer until a fresh read-only turn.
+                    guard isNew, !verifying else { return conclude(.unverified("")) }
+                    (verifying, looks) = (true, 0)
+                    history.append(["role": "user", "content": "Your answer preceded the result. Inspect this fresh image without acting. "
+                        + "Answer only if it supports your conclusion. Otherwise write finish unverified."])
+                    continue
+                }
                 // The screen became another one while the model called it done on the old one.
                 let isOutdated = executor.hasChangedMuch(since: current)
                 if case .done = ending, isOutdated, verifying || !acted {
@@ -757,6 +795,9 @@ public struct Sent: Sendable {
             }
             if stopRequested { break }
             if pending.isEmpty, !mustHold {
+                if options.liveMode, progress.stalled {
+                    return conclude(.stuck("No progress after trying again. Choose Continue or give a different instruction."))
+                }
                 if missedTargets >= Self.maxMisses {
                     return conclude(.stuck("The target kept moving. Choose Continue when it settles."))
                 }
@@ -857,8 +898,10 @@ public struct Sent: Sendable {
     private var mustHold: Bool { !stopRequested && (speaking || gate.isSpeaking || gate.wasStopped(since: heardAt)) }
 
     private func remember(_ flight: VoiceFlight) {
+        performance?.previews(flight.previewCount)
         guard let time = flight.lastPost else { return }
         (lastInputAt, posted, acted) = (time, true, true)
+        performance?.local(flight.sent.count)
         for action in flight.sent {
             let id = ledger.queue(action.name)
             ledger.settle(id, .sent)
@@ -879,6 +922,7 @@ public struct Sent: Sendable {
         if !pending.isEmpty {
             (closeUp, scrolledFrom, idleSwitches) = (nil, nil, 0)
             (missedTargets, idleWaits) = (0, 0)
+            (progress, previousBatch, batchCount) = (ProgressWatch(), [], 0)
             earlierScreens.afterCorrection = !ledger.instructions.isEmpty
             if !first, let subject = ledger.subject {
                 history.append(["role": "user", "content": "Task being updated: " + subject
@@ -944,6 +988,7 @@ public struct Sent: Sendable {
         let bufferUntilStreamEnds = profile.bufferUntilStreamEnds
         streaming = true
         let turn = turnCount, run = self.run, started = nowMs()
+        performance?.request()
         let received = recorder?.isRecording(taskCount) == true ? ReceivedReply() : nil
         emit(LabEvent(.request, run: run, turn: turn, frameID: frame.id))
         // Reading on its own task keeps arrival times right while a command is still running.
@@ -994,7 +1039,20 @@ public struct Sent: Sendable {
         recorder?.recordRequest(task: taskCount, request: turn, at: started, image: frame.jpeg, detail: request.detail?.jpeg,
                                 Self.recordedRequest(frame: frame, front: front?.bundleID, focus: focus?.role, detail: request.detail?.region))
         // A button the reply left held is let go here, however the reply ends.
-        defer { readerTask.cancel(); streaming = false; gate.release(run: self.run) }
+        var drain = false
+        defer {
+            if drain, streaming, !readerTask.isCancelled {
+                // No consumer survives this turn. Give a trailing response.completed a short chance
+                // to make the single-stream connection reusable without delaying the user.
+                continuation.finish()
+                Task.detached {
+                    try? await Task.sleep(for: .milliseconds(160))
+                    readerTask.cancel()
+                }
+            } else { readerTask.cancel() }
+            streaming = false
+            gate.release(run: self.run)
+        }
 
         var said: [String] = [], results: [String] = [], ending: Ending?, isCancelled = false, commands = 0, pacing = Pacing()
         var lineCount = 0, skipped = 0, refused = false, wokeUp = false, heldUp = false, noted = false, invalid: String?
@@ -1002,6 +1060,10 @@ public struct Sent: Sendable {
         /// The last line was a wait that ended early while an app was opening. Only a key goes on after it.
         var cutShort = false, onlyWaits = true
         var movingPoints: [CGPoint] = []
+        var expectedPID = front?.pid
+        var boundField: ElementRef?
+        var batch: [LiveCommand] = []
+        var conditioned = false
         var lost: Error?
         do { for try await piece in pieces {
             // The user changed the plan, started speaking or stopped, so the rest of it must not run, whether or not it
@@ -1009,6 +1071,7 @@ public struct Sent: Sendable {
             if !pending.isEmpty || stopRequested || speaking || readerTask.isCancelled || self.run != run { break }
             guard case .line(let line, let arrived) = piece else {
                 if case .first(let at) = piece {
+                    performance?.first(at - started, websocket: socket != nil && !box.fellBack)
                     emit(LabEvent(.firstDelta, run: run, turn: turn, frameID: frame.id, ms: at - started))
                 }
                 continue
@@ -1035,8 +1098,54 @@ public struct Sent: Sendable {
                     + "write line breaks in a note as \\n")
                 break
             }
+            var resolved: ConditionalClick?
+            if let condition = LiveCondition(line) {
+                onlyWaits = false
+                guard options.liveMode, !verifying, !gate.isHolding else {
+                    results.append("Condition unavailable. The remaining lines did not run.")
+                    break
+                }
+                let match = await Self.resolve(condition, frames: frames, desktop: desktop, expectedPID: expectedPID,
+                                               geometry: frame.geometry, earliest: pacing.input,
+                                               valid: { self.gate.isCurrent(run) && !self.stopRequested && !self.speaking })
+                guard gate.isCurrent(run), !stopRequested, !speaking, pending.isEmpty else { heldUp = true; break }
+                switch match {
+                case .unavailable:
+                    progress.failedCondition()
+                    refusal = .staleTarget
+                    results.append("Condition not confirmed. No dependent lines ran. Use the current image and another approach.")
+                    commands += 1
+                    refused = true
+                case .ready, .field:
+                    if case .field(let field) = match { boundField = field }
+                    results.append("Local condition confirmed.")
+                    commands += 1
+                    if case .text = condition { break }
+                    conditioned = true
+                    continue
+                case .click(let click):
+                    if !executor.hasSwitchedApp(in: turn),
+                       let point = frame.geometry.point(click.pixel.x, click.pixel.y),
+                       WindowList.hit(at: point, in: windows) != WindowList.hit(at: point, in: click.windows) {
+                        results.append("A new window covered the target. No dependent lines ran. Check the new image.")
+                        progress.failedCondition()
+                        refusal = .windowChanged
+                        commands += 1
+                        refused = true
+                        break
+                    }
+                    resolved = click
+                }
+                if resolved == nil { break }
+            }
             let step: Step
-            do { step = try Step(line: line, coordinates: profile.coordinates, imageSize: frame.geometry.pixels) } catch let error as CommandError {
+            do {
+                if let resolved {
+                    step = Step(name: "click", command: .click(x: resolved.pixel.x, y: resolved.pixel.y, .left))
+                } else {
+                    step = try Step(line: line, coordinates: profile.coordinates, imageSize: frame.geometry.pixels)
+                }
+            } catch let error as CommandError {
                 // Only the fixed command name and reason code are logged, never the line itself.
                 let known = Step.knownName(in: line)
                 log?.write("line_rejected", ["name": known ?? "other", "reason": error.code, "line": lineCount, "utterance": utterance])
@@ -1053,6 +1162,14 @@ public struct Sent: Sendable {
                 emit(LabEvent(.rejected, run: run, turn: turn, reason: .invalid, note: "The model wrote a command Open Voice Cursor could not read."))
                 break
             }
+            if conditioned, resolved == nil, !step.command.usesKeyboard {
+                results.append("Only keyboard input can follow this readiness check. Use the latest screen for other actions.")
+                commands += 1
+                progress.failedCondition()
+                refusal = .invalid
+                refused = true
+                break
+            }
             if step.name != "wait" { onlyWaits = false }
             if !profile.allowedCommands.contains(step.name) {
                 log?.write("line_rejected", ["name": step.name, "reason": CommandError.unsupportedValue, "line": lineCount, "utterance": utterance])
@@ -1065,7 +1182,7 @@ public struct Sent: Sendable {
                 break
             }
             // Keys for an app the reply has brought to the front need no new picture. A point is from the picture before it.
-            if step.hasPoint, executor.hasSwitchedApp(in: turn) {
+            if resolved == nil, step.hasPoint, executor.hasSwitchedApp(in: turn) {
                 let message = "not done: the point is from the image before the app opened; look at the new image"
                 recorder?.record("command", task: taskCount, ["request": turn, "name": step.name, "args": step.command.recorded,
                                                               "result": "refused", "reason": "app_opened", "message": message])
@@ -1159,9 +1276,26 @@ public struct Sent: Sendable {
             log?.write("command_ready", at: arrived, ["name": step.name, "frame_ms": frame.capturedAt, "utterance": utterance])
             emit(LabEvent(.command, run: run, turn: turn, frameID: frame.id, verb: step.verb))
             let latest = frames.latest
+            var attempt: ProgressWatch.Entry?
+            if options.liveMode, step.command.sendsInput, batch.isEmpty, !gate.isHolding {
+                let current = latest ?? frame
+                let entry = ProgressWatch.Entry(action: step.command, pid: expectedPID,
+                    window: windows.first(where: { !$0.isOwn && $0.pid == expectedPID })?.id,
+                    focus: focus, image: current.signature, geometry: current.geometry)
+                if progress.repeats(entry) {
+                    performance?.blocked()
+                    results.append("Repeated action or navigation cycle with no visible progress. This line and the rest did not run. Change strategy.")
+                    refused = true
+                    commands += 1
+                    break
+                }
+                attempt = entry
+            }
             let action = step.name == "wait" ? nil : ledger.queue(step.name)
             lastGuardMs = nil
-            let context = StepContext(run: run, turn: turn, frame: frame, windows: windows, front: front?.pid, focus: focus)
+            let context = StepContext(run: run, turn: turn, frame: resolved?.frame ?? frame,
+                                      windows: resolved?.windows ?? windows, front: expectedPID, focus: focus,
+                                      expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField : nil)
             let task = Task { [executor] in await executor.perform(step, context) }
             running = task
             let outcome = await task.value
@@ -1178,7 +1312,10 @@ public struct Sent: Sendable {
                 interrupted?.ledger = ledger
                 if state == .sent || state == .partial { unseen.append((action, state == .sent ? executor.evidence : .none)) }
             }
-            if executor.posted != nil { lastInputAt = nowMs() }
+            if executor.posted != nil {
+                lastInputAt = nowMs()
+                if options.liveMode { (liveBefore, livePost) = (latest, lastInputAt) }
+            }
             log?.command(step, outcome, on: frame, current: latest, position: commands, readyAt: arrived, action: action, state: state,
                          utterance: utterance, guardMs: lastGuardMs, posted: executor.posted, wokeEarly: executor.wokeEarly,
                          unreadable: executor.unreadable)
@@ -1188,6 +1325,14 @@ public struct Sent: Sendable {
                 if step.name != "wait" {
                     acted = true
                     if step.name != "move" { missedTargets = 0 }
+                    if options.liveMode {
+                        if let attempt { progress.sent(attempt) }
+                        if case .openApp = step.command { expectedPID = desktop.frontApp()?.pid }
+                        batch.append(step.command)
+                        if conditioned || resolved != nil { performance?.local() }
+                        conditioned = false
+                        boundField = nil
+                    }
                 }
                 emit(LabEvent(.posted, run: run, turn: turn, frameID: frame.id, verb: step.verb,
                               ms: nowMs() - started, changed: outcome.changed))
@@ -1303,6 +1448,16 @@ public struct Sent: Sendable {
             results.append("Your reply had no command Open Voice Cursor can run. Reply only with commands from the list, one per line.")
         } else if commands > 0 {
             emptyReplies = 0
+        }
+        if options.liveMode, !isVoid {
+            if case .done = ending, socket != nil, !box.fellBack, lost == nil { drain = true }
+            if !batch.isEmpty {
+                batchCount = batch == previousBatch ? batchCount + 1 : 1
+                previousBatch = batch
+                if batch.count > 1, batchCount >= 3 {
+                    results.append("The same sequence ran \(batchCount) times. Verify progress from the new screen before any repetition. Prefer a direct shortcut.")
+                }
+            }
         }
         if !said.isEmpty { history.append(["role": "assistant", "content": said.joined(separator: "\n")]) }
         if socket != nil { recoveringSocket = box.fellBack }

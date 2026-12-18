@@ -92,6 +92,29 @@ import SkySteerCore
         XCTAssertNotNil(server.requests.last?.body["previous_response_id"])
     }
 
+    func testLiveModePrewarmsAfterStopAndIgnoresAbandonedInput() async throws {
+        var config = LiveOptions()
+        config.liveMode = true
+        let brain = try start(options: config, key: PlanAccess.reference) { request, _ in
+            if request.number == 1 { request.begin() } else { request.answer(["done"]) }
+        }
+        defer { brain.shutdown() }
+        brain.submit("Find the report")
+        _ = await waitUntil { self.server.requests.count == 1 }
+        let abandoned = try XCTUnwrap(server.requests.first)
+        brain.stopTask()
+        let ready = await waitUntil { !brain.isTaskOpen && self.server.opened == 2 && self.server.openNow == 1 }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(server.requests.count, 1)
+        abandoned.say("click 100 60\n")
+        abandoned.end()
+        await run(brain, "Read the title")
+        XCTAssertEqual(server.opened, 2)
+        XCTAssertEqual(https.count, 0)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertNil(server.requests.last?.body["previous_response_id"])
+    }
+
     func testPlanRetiresAnUnfinishedSocketBeforeCorrection() async throws {
         let brain = try start(key: PlanAccess.reference) { request, _ in
             if request.number == 1 { request.begin() } else { request.answer(["done"]) }

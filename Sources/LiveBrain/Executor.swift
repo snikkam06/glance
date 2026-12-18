@@ -216,6 +216,7 @@ public final class LiveGate: @unchecked Sendable {
 /// Everything the executor reads from the Mac. Unit tests replace it.
 @MainActor public protocol LiveDesktop: AnyObject {
     func target(at point: CGPoint) -> LiveTarget
+    func locations(of label: String, in frame: LiveFrame) async -> [CGPoint]
     func focus() -> LiveTarget
     /// Only the identity of the focused element, cheap enough to ask between pieces of typed text.
     func focusedElement() -> ElementRef?
@@ -242,6 +243,7 @@ public final class LiveGate: @unchecked Sendable {
 }
 
 public extension LiveDesktop {
+    func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] { [] }
     /// A desktop without accessibility trees to wake, such as a test's, has nothing to do here.
     func wakeAccessibility(pid: Int32) -> Bool { false }
     var capsule: LiveCapsule? { nil }
@@ -313,6 +315,8 @@ struct StepContext {
     let windows: [WindowStamp]
     /// The app in front and what had the keyboard when the model looked.
     var front: Int32?, focus: ElementRef?
+    var expectedClick: ConditionalClick?
+    var requiredField: ElementRef?
 }
 
 @MainActor final class Executor {
@@ -403,6 +407,19 @@ struct StepContext {
         let inspected = try inspect(step, points, turn: context.turn)
         let target = inspected.targets.first ?? LiveTarget()
         let fronts = inspected.fronts
+        if let click = context.expectedClick {
+            guard !desktop.secureInput, !desktop.ownsKeyboard, desktop.frontApp()?.pid == click.target.pid,
+                  target.element == click.target,
+                  ConditionalClick.matches(target, label: click.label, pid: click.target.pid) else {
+                throw Refusal(code: "target_changed", message: "the named control changed", reason: .staleTarget)
+            }
+            _ = try guardPoint(step, context)
+        }
+        if let field = context.requiredField {
+            guard target.isTextInput, target.element == field, desktop.focusedElement() == field else {
+                throw Refusal(code: "focus_changed", message: "the field changed", reason: .focusChanged)
+            }
+        }
         try user()
         // Without a picture of the screen nothing can be checked.
         if step.command.sendsInput, frames.latest == nil { throw Rejection.streamStalled }
@@ -922,6 +939,10 @@ struct StepContext {
     public private(set) weak var capsule: LiveCapsule?
 
     public init(capsule: LiveCapsule? = nil) { self.capsule = capsule }
+
+    public func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] {
+        await LocalRecognition.find(label, in: frame)
+    }
 
     public func target(at point: CGPoint) -> LiveTarget { LiveAccessibility.target(at: point) }
     public func focus() -> LiveTarget { LiveAccessibility.focus() }

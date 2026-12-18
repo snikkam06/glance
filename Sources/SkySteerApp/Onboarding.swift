@@ -1,4 +1,5 @@
 import MacDesktop
+import LiveBrain
 import Providers
 import SkySteerCore
 import SwiftUI
@@ -341,12 +342,47 @@ struct ConnectView: View {
 
 }
 
+private struct PerformanceSummary: View {
+    @ObservedObject private var metrics = LivePerformance.shared
+
+    private func metric(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            Spacer()
+            Text(value).font(Theme.label).monospacedDigit()
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                VStack(spacing: 7) {
+                    metric("Command connection", metrics.status)
+                    metric("First output · latest turn", metrics.firstOutput.map { "\($0) ms" } ?? "—")
+                    metric("Task time", (metrics.started.map { Int(nowMs() - $0) } ?? metrics.duration)
+                        .map { String(format: "%.1f s", Double($0) / 1000) } ?? "—")
+                    metric("Model turns / voice previews", "\(metrics.requests) / \(metrics.previews)")
+                    metric("Locally resolved actions", "\(metrics.localActions)")
+                    metric("Model turns avoided · estimate", "\(metrics.estimatedSavings)")
+                    metric("Repeated actions held back", "\(metrics.repeats)")
+                }
+                .padding(.top, 6)
+            }
+            Text("Estimates count one turn per local navigation sequence or confirmed condition followed by input.")
+                .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+        } label: {
+            Text("Live Performance").font(Theme.label)
+        }
+    }
+}
+
 /// The talk key, always in view.
 struct PreferencesCard: View {
     @ObservedObject var model: AppModel
     @StateObject private var keys = HeldKeys()
     @State var choosing = false
     @AppStorage("incrementalVoice") private var incrementalVoice = true
+    @AppStorage("liveMode") private var liveMode = true
 
     var body: some View {
         Card {
@@ -371,6 +407,21 @@ struct PreferencesCard: View {
                     Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
                 .help("Start navigation early. OpenAI can receive partial text and screen images. Audio stays on this Mac.")
+                if model.draft.plan {
+                    Divider()
+                    HStack {
+                        Label("Live Mode", systemImage: "waveform.path.ecg").font(Theme.heading)
+                        Spacer()
+                        Text("ChatGPT").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        Toggle("Live Mode", isOn: $liveMode).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            .disabled(model.hasLive || model.starting)
+                    }
+                    Text(model.hasLive ? "End Execute to change modes. Voice stays on this Mac." :
+                        liveMode ? "Checks screen changes and controls on this Mac. Selected screenshots and text go to ChatGPT." :
+                        "Uses standard screen timing. Voice stays on this Mac.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    if liveMode { PerformanceSummary() }
+                }
             }
         }
         .onChange(of: keys.down) { _, key in if choosing, let key { choose(key) } }

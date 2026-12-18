@@ -13,6 +13,12 @@ import SkySteerCore
 
     private struct Outcome { var requests = 0, cancelled = 0, wrong = 0, inputs = 0, finished = false, first: Double?, total = 0.0 }
 
+    private var options: LiveOptions {
+        var value = LiveOptions()
+        value.liveMode = ProcessInfo.processInfo.environment["OVC_BENCH_LIVE"] == "1"
+        return value
+    }
+
     private let rounds = Int(ProcessInfo.processInfo.environment["SKYSTEER_BENCH"] ?? "") ?? 1
 
     private func report(_ name: String, _ results: [Outcome]) {
@@ -29,7 +35,7 @@ import SkySteerCore
 
     private func typed(_ scene: World.Scene) async -> Outcome {
         let world = World(scene), events = EventList(), model = PictureModel(world)
-        let brain = LiveBrain(options: LiveOptions(), key: "k", frames: world, desktop: WorldDesktop(world), sink: world, log: nil,
+        let brain = LiveBrain(options: options, key: "k", frames: world, desktop: WorldDesktop(world), sink: world, log: nil,
                               onEvent: { events.add($0) }, reader: { try await model.reply($0, first: $2, line: $3) })
         brain.start()
         let started = nowMs()
@@ -108,7 +114,7 @@ import SkySteerCore
 
     private func spoken(_ script: [Say], lost: Bool = false, duringTask: Bool = false) async throws -> Outcome {
         let world = World(.init(task: .spoken)), events = EventList(), model = PictureModel(world), audio = Audio()
-        let brain = LiveBrain(options: LiveOptions(), key: "k", frames: world, desktop: WorldDesktop(world), sink: world, log: nil,
+        let brain = LiveBrain(options: options, key: "k", frames: world, desktop: WorldDesktop(world), sink: world, log: nil,
                               onEvent: { events.add($0) }, reader: { try await model.reply($0, first: $2, line: $3) })
         brain.start()
         let bridge = LiveBridge(gate: brain.gate) { work in DispatchQueue.main.async { MainActor.assumeIsolated { work(brain) } } }

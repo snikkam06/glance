@@ -117,7 +117,12 @@ enum VoiceNavigation: Equatable {
     private var worker: Task<Void, Never>?
     private var planning: Task<Void, Never>?
     private var planned = "", requests = 0
-    private var hint: (prefix: String, text: String, frame: Int)?
+    private var hint: (prefix: String, text: String, frame: Int, pid: Int32?, signature: [UInt8], geometry: LiveGeometry)?
+    private var steer: LiveSteering?
+    private var previewFrame: Int?
+    private var previewPID: Int32?
+    private var liveMode = false
+    var previewCount: Int { requests }
     private var candidate: [Action] = [], since = 0.0
     private var receipts: [(index: Int, action: Action)] = []
     private(set) var lastPost: Double?
@@ -135,15 +140,22 @@ enum VoiceNavigation: Equatable {
         planning?.cancel()
         worker = nil
         planning = nil
+        steer = nil
     }
 
-    func update(_ text: String, revision: Int, plan: @escaping @Sendable (String, LiveFrame) async -> String?) {
+    func update(_ text: String, revision: Int, live: Bool, socket: LiveSocket?,
+                plan: @escaping @Sendable (String, LiveFrame, LiveSteering?) async -> String?) {
+        liveMode = live
         guard gate.currentSpeech(ticket, revision) else { return }
         self.revision = revision
         let words = Action.normalize(text)
         let route = Action.parse(words)
-        if !words.hasPrefix(planned + " "), words != planned {
-            planning?.cancel()
+        let corrected = !planned.isEmpty && !words.hasPrefix(planned + " ") && words != planned
+        if corrected {
+            if !live || steer == nil || candidate != route.actions {
+                planning?.cancel()
+                steer = nil
+            }
             planned = ""
             hint = nil
         }
@@ -155,7 +167,7 @@ enum VoiceNavigation: Equatable {
         worker = Task { [weak self] in
             guard let self else { return }
             // A conjunction confirms the preceding clause even while more words arrive.
-            let delay = route.complete ? 180.0 : 65.0
+            let delay = route.complete ? 180.0 : (live ? 42.0 : 65.0)
             let remaining = max(0, delay - (nowMs() - since))
             try? await Task.sleep(for: .milliseconds(remaining))
             guard valid(ticket, revision) else { return }
@@ -164,24 +176,42 @@ enum VoiceNavigation: Equatable {
             let count = words.split(separator: " ").count
             guard count >= 5, count >= planned.split(separator: " ").count + 4, words.count <= 600 else { return }
             // Coalesce bursts. Never queue a cloud request for each word.
-            try? await Task.sleep(for: .milliseconds(155))
+            try? await Task.sleep(for: .milliseconds(live ? 95 : 155))
+            // A launch can redraw the whole display. Coalesce its animation and pick the latest frame.
+            if live, lastPost != nil {
+                let until = nowMs() + 180
+                while valid(ticket, revision), let screen = frames as? LiveScreen,
+                      nowMs() < until, nowMs() - screen.scene.current.changed < 45 {
+                    try? await Task.sleep(for: .milliseconds(12))
+                }
+            }
             guard valid(ticket, revision), safe(), let frame = frames.latest,
                   nowMs() - frames.checkedAt < 650 else { return }
             requests += 1
             planned = words
-            planning?.cancel()
             let done = sent.map(\.description).joined(separator: ", ")
+            let input = "Unfinished speech: " + words + "\nNavigation already sent: " + done
+            let pid = desktop.frontApp()?.pid
+            if live, let steer, previewFrame == frame.id, pid == previewPID,
+               steer.steer("Use this updated partial instead. Still observation only.\n" + input) {
+                return
+            }
+            planning?.cancel()
+            let session = socket?.steering()
+            (steer, previewFrame, previewPID) = (session, frame.id, pid)
             planning = Task { [weak self] in
-                let result = await plan("Unfinished speech: " + words + "\nNavigation already sent: " + done, frame)
-                guard let self, let result, !Task.isCancelled, planned == words,
-                      gate.currentSpeech(ticket, self.revision) else { return }
-                hint = (words, result, frame.id)
+                let result = await plan(input, frame, session)
+                guard let self, !Task.isCancelled, self.steer === session else { return }
+                self.steer = nil
+                guard let result, !planned.isEmpty, gate.currentSpeech(ticket, self.revision) else { return }
+                hint = (planned, result, frame.id, pid, frame.signature, frame.geometry)
             }
         }
     }
 
     func suggestion(for final: String, frame: LiveFrame) -> String? {
-        guard let hint, hint.frame == frame.id else { return nil }
+        guard let hint, hint.pid == desktop.frontApp()?.pid, hint.geometry == frame.geometry,
+              hint.frame == frame.id || (liveMode && !SceneClock.differs(hint.signature, frame.signature)) else { return nil }
         let text = Action.normalize(final)
         return text == hint.prefix || text.hasPrefix(hint.prefix + " ") ? hint.text : nil
     }
@@ -202,6 +232,7 @@ enum VoiceNavigation: Equatable {
         lastPost = nowMs()
         if case .app(let name) = action { browser = Action.browserIDs[name] }
         hint = nil
+        steer = nil
         planning?.cancel()
     }
 

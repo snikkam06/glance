@@ -32,6 +32,18 @@ public enum DetailProblem: Error, Equatable {
 }
 
 extension LiveFrame {
+    /// Small read-only preview. Command coordinates are never inferred from an overview.
+    func overview(longEdge: CGFloat = 768) -> LiveFrame {
+        let size = geometry.pixels
+        let ratio = longEdge / max(1, max(size.width, size.height))
+        guard ratio > 0, ratio < 1, let image = CIImage(data: jpeg) else { return self }
+        let pixels = CGSize(width: (size.width * ratio).rounded(), height: (size.height * ratio).rounded())
+        guard let data = OriginalBuffer.context.screenJPEG(image.scaled(to: pixels), quality: 0.58),
+              data.count < jpeg.count else { return self }
+        return LiveFrame(id: id, jpeg: data, geometry: LiveGeometry(display: geometry.display, pixels: pixels),
+                         capturedAt: capturedAt, signature: signature)
+    }
+
     /// Cuts a region out of the original capture. Input is in pixels of the 1280 image, the coordinates the model uses.
     public func detail(x: Double, y: Double, width: Double, height: Double) throws -> FrameDetail {
         guard x.isFinite, y.isFinite, width.isFinite, height.isFinite, width > 0, height > 0 else { throw DetailProblem.empty }

@@ -142,7 +142,10 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         if config.provider.requiresKey, key.isEmpty { throw Rejection.unavailable }
         let gate = LiveGate()
         let screen = Self.screen(closing: gate, onFailure: callbacks.onCaptureStopped)
-        do { try await screen.start() } catch {
+        var options = LiveOptions(config: config)
+        options.liveMode = config.provider == .openAI && key == PlanAccess.reference &&
+            (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
+        do { try await screen.start(observe: options.liveMode) } catch {
             await screen.stop()
             throw error
         }
@@ -154,9 +157,9 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         } else {
             connect = nil
         }
-        let brain = LiveBrain(options: LiveOptions(config: config), key: key, frames: screen, desktop: SystemDesktop(capsule: capsule),
+        let brain = LiveBrain(options: options, key: key, frames: screen, desktop: SystemDesktop(capsule: capsule),
                               sink: sink, gate: gate, log: log, onEvent: callbacks.onEvent,
-                              connect: connect, recorder: recorder)
+                              connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil)
         let box = WeakBrain(brain)
         let bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: {
             UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true

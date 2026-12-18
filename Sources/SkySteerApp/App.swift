@@ -8,7 +8,7 @@ enum SkySteerMain {
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        if CommandLine.arguments.contains("--check-plan-socket") {
+        if !Set(CommandLine.arguments).isDisjoint(with: ["--check-plan-socket", "--check-plan-steering", "--benchmark-plan"]) {
             Task {
                 print(await SpeedProbe.checkSocket())
                 exit(0)

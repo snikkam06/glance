@@ -17,6 +17,12 @@ enum SpeedProbe {
                                     apiKey: PlanAccess.reference,
                                     effort: settings.string(forKey: "effort").flatMap(ReasoningEffort.init) ?? .low,
                                     speed: settings.string(forKey: "requestedSpeed").flatMap(ServiceSpeed.init) ?? .fast)
+        if CommandLine.arguments.contains("--benchmark-plan") {
+            return await PlanSocketCheck.benchmark(options: LiveOptions(config: config))
+        }
+        if CommandLine.arguments.contains("--check-plan-steering") {
+            return await PlanSocketCheck.steering(options: LiveOptions(config: config))
+        }
         return await PlanSocketCheck.run(options: LiveOptions(config: config))
     }
 

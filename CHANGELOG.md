@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- [Live Mode](docs/live-mode.md) for ChatGPT accounts. It watches the display locally, checks when controls are ready, steers read-only previews and pauses repeated actions that make no progress. Live Performance shows task timings, model turns and locally resolved actions.
+
 ### Fixed
 
 - ChatGPT subscription tasks keep a persistent WebSocket and reuse the previous response. Incomplete replies and optional voice previews stay separate from new commands. A temporary connection failure can recover during the same task.
