@@ -1,8 +1,25 @@
 import Foundation
 import Providers
+import LiveBrain
 
-/// Explicit diagnostic only. No desktop, microphone, API keys, retries or input actions.
+/// Explicit diagnostics only. No desktop, microphone, API keys or input actions.
 enum SpeedProbe {
+    /// Reuse the signed-in session without refreshing or writing it from a second process.
+    static func checkSocket() async -> String {
+        let settings = UserDefaults.standard
+        guard settings.string(forKey: "billing") != "key",
+              let saved = PlanStore.load(), let data = Data(base64Encoded: saved),
+              let session = try? JSONDecoder().decode(PlanAuth.Session.self, from: data),
+              session.expiry.timeIntervalSinceNow > 60 else { return "Sign in to ChatGPT first." }
+        PlanAccess.shared.replace(session.access, until: session.expiry)
+        defer { PlanAccess.shared.replace(nil) }
+        let config = ProviderConfig(model: settings.string(forKey: "model") ?? OpenAIModel.terra.id,
+                                    apiKey: PlanAccess.reference,
+                                    effort: settings.string(forKey: "effort").flatMap(ReasoningEffort.init) ?? .low,
+                                    speed: settings.string(forKey: "requestedSpeed").flatMap(ServiceSpeed.init) ?? .fast)
+        return await PlanSocketCheck.run(options: LiveOptions(config: config))
+    }
+
     static let priorityOnly = ProcessInfo.processInfo.arguments.contains("--test-plan-priority")
     static let requested = priorityOnly || ProcessInfo.processInfo.arguments.contains("--test-plan-speeds")
     static let resultKey = "lastPlanSpeedCheck"

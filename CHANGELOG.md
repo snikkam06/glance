@@ -8,10 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- ChatGPT subscription tasks keep a persistent WebSocket and reuse the previous response. Incomplete replies and optional voice previews stay separate from new commands. A temporary connection failure can recover during the same task.
+- Screen waits react to changes during loading and combine animation frames locally. A linked request can reuse the identical screenshot after waiting. Three missed pointer targets without progress or five unchanged wait-only turns pause the task with Continue available.
 - Quick spoken and typed corrections keep the original request, the current task’s visual context and a record of actions already sent. A follow-up after completion can refer to the previous request even after a long edit. Stop clears that context.
 
 ### Changed
 
+- Local voice navigation recognizes “open up” and can open Canva on the web, Google Docs, Google Sheets, Discord, Figma and Notion. Follow-up work uses the existing task context.
 - The app is now called Open Voice Cursor and the repository is `voice-cursor/open-voice-cursor`. It was developed as SkySteer; the bundle ID, executable name, Swift modules and the `~/Library/Logs/SkySteer` folder keep the old name, so existing permissions, saved keys and logs carry over.
 
 ### Added

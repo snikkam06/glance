@@ -8,6 +8,14 @@ enum SkySteerMain {
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        if CommandLine.arguments.contains("--check-plan-socket") {
+            Task {
+                print(await SpeedProbe.checkSocket())
+                exit(0)
+            }
+            app.run()
+            return
+        }
         if CommandLine.arguments.contains("--check-local-voice") {
             Task {
                 print(await LocalVoiceCheck.run())
