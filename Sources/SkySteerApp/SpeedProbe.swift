@@ -3,7 +3,8 @@ import Providers
 
 /// Explicit diagnostic only. No desktop, microphone, API keys, retries or input actions.
 enum SpeedProbe {
-    static let requested = ProcessInfo.processInfo.arguments.contains("--test-plan-speeds")
+    static let priorityOnly = ProcessInfo.processInfo.arguments.contains("--test-plan-priority")
+    static let requested = priorityOnly || ProcessInfo.processInfo.arguments.contains("--test-plan-speeds")
     static let resultKey = "lastPlanSpeedCheck"
 
     static func run(models: [String], selected: String) async -> String {
@@ -14,6 +15,7 @@ enum SpeedProbe {
         } else {
             pairs.append((selected, .ultrafast))
         }
+        if priorityOnly { pairs.removeAll { $0.1 != .fast } }
         let ws = await test(selected, .fast)
         var results = ["WebSocket · Fast → " + ws]
         for (model, speed) in pairs {
@@ -37,7 +39,7 @@ enum SpeedProbe {
                 "reasoning": ["effort": "low"], "instructions": "Reply with OK only.",
                 "input": [["role": "user", "content": "Connection test."]]
             ]
-            if speed != .standard { body["service_tier"] = speed.rawValue }
+            if speed != .standard { body["service_tier"] = ProviderConfig(model: model, apiKey: PlanAccess.reference, speed: speed).wireTier }
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (head, stream) = try await URLSessionTransport.shared.open(request)
             var data = Data()
@@ -70,7 +72,7 @@ enum SpeedProbe {
             try await socket.opened()
             let body: [String: Any] = [
                 "type": "response.create", "model": model, "store": false,
-                "service_tier": speed.rawValue, "reasoning": ["effort": "low"],
+                "service_tier": ProviderConfig(model: model, apiKey: PlanAccess.reference, speed: speed).wireTier, "reasoning": ["effort": "low"],
                 "instructions": "Reply with OK only.",
                 "input": [["role": "user", "content": "Connection test."]]
             ]

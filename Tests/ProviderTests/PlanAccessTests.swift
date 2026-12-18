@@ -20,6 +20,7 @@ final class PlanAccessTests: XCTestCase {
     func testPlanCheckPayload() throws {
         let config = ProviderConfig(model: "gpt-6.1-terra", apiKey: PlanAccess.reference)
         let body = try OpenAIResponsesClient(config: config).body(VisionMarker.random().request())
+        XCTAssertEqual(body["service_tier"] as? String, "priority")
         XCTAssertNil(body["max_output_tokens"])
         XCTAssertEqual(body["stream"] as? Bool, true)
         XCTAssertEqual(body["store"] as? Bool, false)

@@ -33,7 +33,7 @@ public struct LiveOptions: Sendable {
         self.init(model: config.model)
         provider = config.provider
         effort = config.effort.rawValue
-        tier = config.speed.rawValue
+        tier = config.wireTier
         coordinates = config.coordinates
         let p = LiveProfile.forProvider(config.provider, coordinates: config.coordinates)
         maxTurns = p.defaultMaxTurns

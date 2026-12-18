@@ -22,6 +22,8 @@ import SkySteerCore
         }
         TierMemory.markUnsupported(TierMemory.key(host: "api.openai.com", model: "test", tier: "ultrafast"))
         XCTAssertEqual(tier(LiveOptions(model: "test")), "fast")
+        let plan = ProviderConfig(model: "test", apiKey: PlanAccess.reference, speed: .fast)
+        XCTAssertEqual(tier(LiveOptions(config: plan)), "priority")
         XCTAssertEqual(ServiceSpeed.reported("priority"), "Fast")
         XCTAssertEqual(ServiceSpeed.reported(nil), "Unreported")
     }

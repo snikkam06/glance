@@ -237,6 +237,10 @@ public struct ProviderConfig: Sendable, Equatable {
     public let provider: ModelProvider
     public let model: String
     public let apiKey: String?
+    /// ChatGPT plan requests reject the newer "fast" spelling. The API accepts either name.
+    public var wireTier: String {
+        speed == .fast && apiKey == PlanAccess.reference ? "priority" : speed.rawValue
+    }
     public let speed: ServiceSpeed
     public let effort: ReasoningEffort
     public let coordinates: CoordinateSpace

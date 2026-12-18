@@ -17,7 +17,7 @@ public struct OpenAIResponsesClient: ModelClient {
         self.transport = transport ?? URLSessionTransport.shared
     }
 
-    private var tierKey: String { TierMemory.key(host: config.destinationHost, model: config.model, tier: config.speed.rawValue) }
+    private var tierKey: String { TierMemory.key(host: config.destinationHost, model: config.model, tier: config.wireTier) }
 
     public func stream(_ request: TurnRequest) -> ModelStream {
         makeModelStream { [self] box in
@@ -89,7 +89,7 @@ public struct OpenAIResponsesClient: ModelClient {
             ] as [String: Any]],
         ]
         if apiKey == PlanAccess.reference { body.removeValue(forKey: "max_output_tokens") }
-        if !TierMemory.isUnsupported(tierKey) { body["service_tier"] = config.speed.rawValue }
+        if !TierMemory.isUnsupported(tierKey) { body["service_tier"] = config.wireTier }
         return body
     }
 
