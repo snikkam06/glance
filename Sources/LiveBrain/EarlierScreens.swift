@@ -23,6 +23,9 @@ struct EarlierScreen: Sendable {
 struct EarlierScreens {
     private var last: EarlierScreen?
     private var left: [EarlierScreen] = []
+    /// The next request follows a change of instructions. Keep only the most recent
+    /// distinct view of this app as a read-only reference to the original selection.
+    var afterCorrection = false
 
     /// At most `fromOtherApps + fromThisApp` go with a request: with the current picture and an `inspect` part that is five.
     static let limit = 6, fromOtherApps = 2, fromThisApp = 1
@@ -40,6 +43,11 @@ struct EarlierScreens {
             left = (left + [last]).suffix(Self.limit)
         }
         last = LiveHardLines.isBlocked(bundleID: app) ? nil : EarlierScreen(frame, app: app)
+        if afterCorrection {
+            afterCorrection = false
+            left = left.last { app != nil && $0.app == app && Self.isAnother(frame.signature, $0.signature) }.map { [$0] } ?? []
+            return left
+        }
         let others = left.indices.filter { left[$0].app != app }.suffix(Self.fromOtherApps)
         let own = left.indices.filter { left[$0].app == app && Self.isAnother(frame.signature, left[$0].signature) }.suffix(Self.fromThisApp)
         return (others + own).sorted().map { left[$0] }

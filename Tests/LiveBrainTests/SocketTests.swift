@@ -382,7 +382,12 @@ import SkySteerCore
         await run(brain, "Use the other report")
         let second = try XCTUnwrap(server.requests.dropFirst().first)
         XCTAssertNil(second.body["previous_response_id"])
-        XCTAssertEqual(second.pictures, 1)
+        XCTAssertEqual(second.pictures, 2, "One reference to the original view and one current screen")
+        let input = try XCTUnwrap(second.body["input"] as? [[String: Any]])
+        let labels = input.compactMap { ($0["content"] as? [[String: Any]])?.first?["text"] as? String }
+        XCTAssertEqual(labels.count, 2)
+        XCTAssertTrue(labels.first?.contains("it is not the current screen") == true)
+        XCTAssertTrue(labels.last?.hasPrefix("Current screen") == true)
         XCTAssertTrue(second.text.contains("Use the other report"))
         XCTAssertEqual(sink.actions.count, 1)
     }

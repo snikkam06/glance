@@ -862,6 +862,7 @@ public struct Sent: Sendable {
         // read-only visual history but discard any pending crop or plan for the old request.
         if !pending.isEmpty {
             (closeUp, scrolledFrom, idleSwitches) = (nil, nil, 0)
+            earlierScreens.afterCorrection = !ledger.instructions.isEmpty
             if !first, let subject = ledger.subject {
                 history.append(["role": "user", "content": "Task being updated: " + subject
                     + "\nUse the same subject for a correction. The newest words override conflicting details."])

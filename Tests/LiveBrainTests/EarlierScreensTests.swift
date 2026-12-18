@@ -35,6 +35,19 @@ final class EarlierScreensTests: XCTestCase {
         XCTAssertEqual(shown.map(\.id), [4], "the site itself is on screen; the list is shown as last seen")
     }
 
+    func testCorrectionsKeepOnlyOneDistinctReferenceFromTheCurrentApp() {
+        for app in ["com.example.editor", "com.example.other", nil] {
+            var memory = EarlierScreens()
+            _ = memory.see(screen(1, 40), app: "com.example.editor")
+            _ = memory.see(screen(2, 80), app: "com.example.editor")
+            _ = memory.see(screen(3, 120), app: "com.example.browser")
+            memory.afterCorrection = true
+            let shown = memory.see(screen(4, 160), app: app)
+            XCTAssertEqual(shown.map(\.id), app == "com.example.editor" ? [2] : [])
+            XCTAssertFalse(memory.see(screen(5, 160), app: app).contains { $0.id == 3 })
+        }
+    }
+
     func testAShownScreenIsTheJPEGThatWasUploaded() {
         let frame = makeFrame(id: 1, fill: 90, mark: CGRect(x: 20, y: 20, width: 120, height: 40))
         XCTAssertEqual(EarlierScreen(frame, app: nil).dataURL, frame.dataURL)
