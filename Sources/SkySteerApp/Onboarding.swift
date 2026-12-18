@@ -321,7 +321,8 @@ struct ConnectView: View {
                     .disabled(!model.canStart)
             }
         }
-        .padding(Theme.edge)
+        .padding(.horizontal, Theme.edge)
+        .padding(.vertical, Theme.large)
         .background(Theme.surface)
         .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
     }
@@ -349,7 +350,7 @@ struct PreferencesCard: View {
 
     var body: some View {
         Card {
-            row("Talk Key", "Hold to talk.\nPress twice for hands-free.") {
+            row("Talk Key", "Hold to talk. Press twice for hands-free.") {
                 Button { choosing.toggle() } label: {
                     HStack(spacing: 6) {
                         Keycap(key: model.talkKey, isDown: keys.down == model.talkKey)
@@ -363,9 +364,13 @@ struct PreferencesCard: View {
             }
             if choosing { choices }
             if model.draft.provider == .openAI {
-                row("Act while speaking", "Navigation can start early. Partial text and screen images may go to OpenAI. Audio stays on this Mac.") {
-                    Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch)
+                HStack(spacing: Theme.medium) {
+                    Text("Act while speaking").font(Theme.heading)
+                    Spacer(minLength: 0)
+                    Text("Shares partial text and screens").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
+                .help("Start navigation early. OpenAI can receive partial text and screen images. Audio stays on this Mac.")
             }
         }
         .onChange(of: keys.down) { _, key in if choosing, let key { choose(key) } }
