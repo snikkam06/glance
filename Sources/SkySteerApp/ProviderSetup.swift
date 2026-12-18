@@ -26,6 +26,7 @@ struct ProviderDraft: Equatable {
     var provider: ProviderChoice = .openAI
     /// Another OpenAI model starts at `low` again, so it never keeps an effort it does not take, and a higher one is a new choice.
     var model = ProviderDraft.defaultModel { didSet { if model != oldValue { effort = .standard } } }
+    var speed = ServiceSpeed.fast
     var plan = false
     var connected = false
     var key = ""
@@ -80,7 +81,7 @@ struct ProviderDraft: Equatable {
             let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return .failure(.missingModel) }
             guard let apiKey = resolvedKey(environment: environment) else { return .failure(.missingKey) }
-            let config = ProviderConfig(provider: .openAI, model: name, apiKey: apiKey, effort: effort)
+            let config = ProviderConfig(provider: .openAI, model: name, apiKey: apiKey, effort: effort, speed: speed)
             guard config.supportsEffort else { return .failure(.unsupportedEffort) }
             return .success(config)
         case .local:

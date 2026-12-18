@@ -153,11 +153,11 @@ list_signing_candidates() {
       name = substr(rest, 1, last - 1)
       tier = 0
       if (name == "SkySteer Local Development") {
-        tier = 1
-      } else if (index(name, "Apple Development:") == 1) {
         tier = 2
-      } else if (index(name, "Developer ID Application:") == 1) {
+      } else if (index(name, "Apple Development:") == 1) {
         tier = 3
+      } else if (index(name, "Developer ID Application:") == 1) {
+        tier = 1
       }
       if (tier > 0) {
         printf "%d\t%s\t%s\n", tier, hash, name
@@ -182,6 +182,10 @@ cert_is_unrevoked() {
   return "$ok"
 }
 
+# Pin a signing identity per checkout to prevent silent ad-hoc downgrades on updates.
+if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+  CODESIGN_IDENTITY="$(git config --local --get voicecursor.signingIdentity 2>/dev/null || true)"
+fi
 SIGN_IDENTITY=""
 SIGN_LABEL=""
 AUTO_DETECTED_SIGNING=0
@@ -207,8 +211,12 @@ else
   fi
 fi
 
+SIGN_OPTIONS=()
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  SIGN_OPTIONS=(--options runtime --entitlements "$ROOT_DIR/Support/Voice.entitlements")
+fi
 echo "[4/5] Signing bundle (identity='${SIGN_LABEL}', identifier='${BUNDLE_ID}')..."
-if ! codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE"; then
+if ! codesign --force --deep ${SIGN_OPTIONS[@]+"${SIGN_OPTIONS[@]}"} --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE"; then
   if [[ "$AUTO_DETECTED_SIGNING" -eq 1 && "$SIGN_IDENTITY" != "-" ]]; then
     echo "Warning: signing with auto-detected identity '${SIGN_LABEL}' failed; falling back to ad-hoc signing ('-')." >&2
     SIGN_IDENTITY="-"

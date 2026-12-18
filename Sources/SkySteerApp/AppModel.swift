@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LiveBrain
 import Providers
 import SkySteerCore
@@ -71,13 +72,26 @@ import SkySteerCore
         talkKeySetting = TalkKeySetting(backend.talkKey)
         isRecording = backend.recordsSessions
         recording.isOn = isRecording
+        speedObserver = NotificationCenter.default.publisher(for: ServiceSpeed.changed)
+            .receive(on: RunLoop.main).sink { [weak self] event in
+                guard let self, self.draft.provider == .openAI,
+                      self.mode == .live || self.vision == .checking || self.vision == .passed else { return }
+                self.reportedSpeed = event.object as? String
+            }
     }
 
+    @Published private(set) var reportedSpeed: String?
+    private var speedObserver: AnyCancellable?
+    var speedMismatch: Bool { reportedSpeed != nil && reportedSpeed != draft.speed.label }
     @Published var accountBusy = false
     @Published var catalog: [PlanModel] = []
+    private var pendingProbe = SpeedProbe.requested
     private var renewal: Task<Void,Never>?
 
     func restoreAccess() {
+        if let value = UserDefaults.standard.string(forKey: "requestedSpeed"), let speed = ServiceSpeed(rawValue: value) {
+            draft.speed = speed
+        }
         guard UserDefaults.standard.string(forKey:"billing") != "key" else { return loadSavedKey() }
         draft.plan = true
         guard draft.provider == .openAI else { return }
@@ -127,6 +141,11 @@ import SkySteerCore
             if !catalog.contains(where:{ $0.slug == draft.model }) { draft.model = catalog[0].slug }
             draft.connected = true
             notice = nil
+            if pendingProbe {
+                pendingProbe = false
+                notice = "Testing subscription speeds…"
+                notice = await SpeedProbe.run(models: catalog.map(\.slug), selected: draft.model)
+            }
         } catch {
             disconnectPlan(forget:false)
             notice = error.localizedDescription
@@ -220,9 +239,11 @@ import SkySteerCore
         visionCheck += 1
         attempt += 1
         // The check does not use the effort, so its result still counts and is not paid for twice. One under way is dropped.
-        let effortOnly = draft.provider == .openAI && old.provider == .openAI
+        if draft.speed != old.speed { UserDefaults.standard.set(draft.speed.rawValue, forKey: "requestedSpeed") }
+        let effortOnly = draft.speed == old.speed && draft.provider == .openAI && old.provider == .openAI
             && draft.plan == old.plan && draft.connected == old.connected && draft.key == old.key && draft.model == old.model
         if !effortOnly || vision == .checking {
+            reportedSpeed = nil
             visionTask?.cancel()
             visionTask = nil
             vision = .unchecked
@@ -241,6 +262,7 @@ import SkySteerCore
     var canChangeEffort: Bool { vision != .checking && !starting }
 
     func verifyModel() async {
+        reportedSpeed = nil
         visionTask?.cancel()
         visionTask = nil
         visionCheck += 1

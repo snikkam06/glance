@@ -297,6 +297,12 @@ struct HUDView: View {
                 vikiBadge(viewModel)
                 if viewModel.showsLiveControls {
                     activityView(viewModel.activity)
+                    if model.draft.provider == .openAI {
+                        Text(model.reportedSpeed ?? "Pending")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(model.speedMismatch ? Color.orange : Theme.text)
+                            .help("Requested " + model.draft.speed.label + ". Last response: " + (model.reportedSpeed ?? "pending"))
+                    }
                 } else {
                     Text(model.hud.phase == .failed ? model.hud.title : "Open Voice Cursor Is Off")
                         .font(.system(size: 12, weight: .semibold))

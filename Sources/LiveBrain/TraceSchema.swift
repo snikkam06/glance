@@ -65,7 +65,7 @@ enum TraceSchema {
         "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)), "reason": reasons, "outcome": outcomes,
         "failure": failures, "transport": ["ws", "http"], "host": ["api.openai.com", "127.0.0.1"],
         // The tier the server says it used.
-        "tier": ["auto", "default", "fast", "flex", "priority", "scale"],
+        "tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale"],
         // Asked for in `request_sent`, reported by the server in `response_done`.
         "effort": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     ]

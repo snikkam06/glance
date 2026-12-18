@@ -33,6 +33,7 @@ public struct LiveOptions: Sendable {
         self.init(model: config.model)
         provider = config.provider
         effort = config.effort.rawValue
+        tier = config.speed.rawValue
         coordinates = config.coordinates
         let p = LiveProfile.forProvider(config.provider, coordinates: config.coordinates)
         maxTurns = p.defaultMaxTurns
@@ -83,7 +84,7 @@ enum LiveAPI {
         var body: [String: Any] = ["model": options.model, "stream": true, "store": false, "instructions": LivePrompt.instructions,
                                    "input": memory + history + [words, screen].compactMap { $0 }, "reasoning": ["effort": options.effort]]
         // Check Model has already found out whether this host takes the tier for this model.
-        if !TierMemory.isUnsupported(TierMemory.key(host: URL(string: options.baseURL)?.host, model: options.model)) {
+        if !TierMemory.isUnsupported(TierMemory.key(host: URL(string: options.baseURL)?.host, model: options.model, tier: options.tier)) {
             body["service_tier"] = options.tier
         }
         return body
@@ -417,6 +418,7 @@ struct LiveReply {
             hand(assembler.flush())
             id = response?["id"] as? String
             var fields = tokenFields(response)
+            ServiceSpeed.publish(response?["service_tier"] as? String)
             fields["tier"] = response?["service_tier"] as? String
             fields["effort"] = (response?["reasoning"] as? [String: Any])?["effort"] as? String
             log?.write("response_done", fields)

@@ -7,7 +7,7 @@ package enum TierMemory {
     private static let lock = NSLock()
     private static var unsupported: Set<String> = []
 
-    package static func key(host: String?, model: String) -> String { "\(host ?? "")|\(model)" }
+    package static func key(host: String?, model: String, tier: String = "fast") -> String { "\(host ?? "")|\(model)|\(tier)" }
 
     package static func markUnsupported(_ key: String) {
         lock.lock()

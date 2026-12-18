@@ -394,7 +394,7 @@ final class LiveSocket: @unchecked Sendable {
         }
         guard let status = (event["status"] as? NSNumber)?.intValue, status >= 400 else { return OpenAIResponsesClient.failure(code: code) }
         let body = error.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()
-        let tier = TierMemory.key(host: URL(string: options.baseURL)?.host, model: options.model)
+        let tier = TierMemory.key(host: URL(string: options.baseURL)?.host, model: options.model, tier: options.tier)
         if status == 400, !TierMemory.isUnsupported(tier), String(decoding: body, as: UTF8.self).contains("service_tier") {
             TierMemory.markUnsupported(tier)
             return Retry(reason: "tier_refused", dropsLink: false)

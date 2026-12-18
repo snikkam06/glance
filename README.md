@@ -1,5 +1,11 @@
 > **ChatGPT and local voice fork** — Build this branch from source. Download links and benchmark results below refer to the upstream release. Allow Microphone and Speech Recognition for on-device dictation. If recognition is unavailable, use typing. ChatGPT requires a supported plan and consent to share usage. Choose API key only for separately billed usage. On a fresh install Terra starts at **none** for speed. Raise effort for harder tasks.
 
+### Speed and updates
+
+Choose Standard, Fast or Ultrafast under Connect a Model. Check Model and the live capsule report the last completed response's actual service tier. Orange indicates a mismatch or an unreported tier. Availability depends on the model and your plan. Changing speed ends an active session and requires a new model check. Higher tiers can use more of your allowance.
+
+For consistent local signing, run `git config --local voicecursor.signingIdentity "<Developer ID Application identity hash>"` once in your checkout. Use `Scripts/package.sh` for subsequent builds. A pinned identity that is unavailable stops the build.
+
 <p align="center">
   <img src="docs/assets/icon.png" width="80" height="80" alt="">
 </p>
@@ -81,7 +87,7 @@ Open Voice Cursor is an open-source macOS menu-bar app written in Swift. It uses
 ```sh
 git clone https://github.com/voice-cursor/open-voice-cursor.git
 cd open-voice-cursor
-CODESIGN_IDENTITY=- Scripts/try.sh
+Scripts/try.sh
 ```
 
 You need macOS 14+ and Swift 5.10+ (available with Xcode Command Line Tools). The script builds, signs and opens the app.

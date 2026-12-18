@@ -14,6 +14,18 @@ import SkySteerCore
         LiveAPI.body(options: options, history: [], words: nil, frame: makeFrame(id: 1))["service_tier"] as? String
     }
 
+    func testRequestedAndReportedSpeeds() {
+        for speed in ServiceSpeed.allCases {
+            let options = LiveOptions(config: ProviderConfig(model: "test", speed: speed))
+            XCTAssertEqual(tier(options), speed.rawValue)
+            XCTAssertEqual(ServiceSpeed.reported(speed.rawValue), speed.label)
+        }
+        TierMemory.markUnsupported(TierMemory.key(host: "api.openai.com", model: "test", tier: "ultrafast"))
+        XCTAssertEqual(tier(LiveOptions(model: "test")), "fast")
+        XCTAssertEqual(ServiceSpeed.reported("priority"), "Fast")
+        XCTAssertEqual(ServiceSpeed.reported(nil), "Unreported")
+    }
+
     func testTheFastTierIsDroppedOnlyWhereItWasRefused() {
         let options = LiveOptions(model: "gpt-a")
         XCTAssertEqual(tier(options), "fast")

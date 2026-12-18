@@ -17,7 +17,7 @@ public struct OpenAIResponsesClient: ModelClient {
         self.transport = transport ?? URLSessionTransport.shared
     }
 
-    private var tierKey: String { TierMemory.key(host: config.destinationHost, model: config.model) }
+    private var tierKey: String { TierMemory.key(host: config.destinationHost, model: config.model, tier: config.speed.rawValue) }
 
     public func stream(_ request: TurnRequest) -> ModelStream {
         makeModelStream { [self] box in
@@ -89,7 +89,7 @@ public struct OpenAIResponsesClient: ModelClient {
             ] as [String: Any]],
         ]
         if apiKey == PlanAccess.reference { body.removeValue(forKey: "max_output_tokens") }
-        if !TierMemory.isUnsupported(tierKey) { body["service_tier"] = "fast" }
+        if !TierMemory.isUnsupported(tierKey) { body["service_tier"] = config.speed.rawValue }
         return body
     }
 
@@ -100,6 +100,7 @@ public struct OpenAIResponsesClient: ModelClient {
         }
         struct Response: Decodable {
             struct Incomplete: Decodable { let reason: String? }
+            let service_tier: String?
             let incomplete_details: Incomplete?
             let error: Failure?
         }
@@ -120,6 +121,7 @@ public struct OpenAIResponsesClient: ModelClient {
         case "response.output_text.delta":
             return event.delta.flatMap { $0.isEmpty ? nil : ModelEvent.delta($0) }
         case "response.completed":
+            ServiceSpeed.publish(event.response?.service_tier)
             return .completed
         case "response.incomplete":
             return .truncated(event.response?.incomplete_details?.reason ?? "incomplete")

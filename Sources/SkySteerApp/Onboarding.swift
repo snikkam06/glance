@@ -197,6 +197,24 @@ struct ConnectView: View {
         .frame(minHeight: 24)
         .padding(.leading, Theme.small)
         HStack(spacing: Theme.medium) {
+            Text("Speed").font(Theme.body).foregroundStyle(Theme.textSecondary)
+            Picker("Requested speed", selection: $model.draft.speed) {
+                ForEach(ServiceSpeed.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented).disabled(!model.canChangeEffort)
+        }.padding(.leading, Theme.small)
+        HStack {
+            Image(systemName: "bolt.fill").foregroundStyle(model.speedMismatch ? Color.orange : Theme.textSecondary)
+            Text(model.reportedSpeed.map { "Last response · " + $0 } ?? "Awaiting a response")
+                .font(Theme.caption)
+            Spacer()
+            Text("Higher speeds may use more credits.").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+        }.padding(.leading, Theme.small)
+        if model.draft.speed == .ultrafast && !ServiceSpeed.ultraModels.contains(model.draft.model) {
+            Text("Ultrafast is listed for GPT-6.2 Sol or Astra, GPT-6.1 Sol and GPT-6 Astra. Other models may fall back or fail.")
+                .font(Theme.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: Theme.medium) {
             Text("Effort").font(Theme.body).foregroundStyle(Theme.textSecondary).fixedSize()
             // Only what this model's OpenAI page lists, so a task never sends one it rejects.
             Picker("Reasoning effort", selection: $model.draft.effort) {
@@ -244,7 +262,7 @@ struct ConnectView: View {
     private var modelSummary: String {
         switch model.draft.provider {
         case .openAI:
-            return "\(modelName) · \(model.draft.effort.rawValue)"
+            return "\(modelName) · \(model.draft.speed.label) → \(model.reportedSpeed ?? "Pending")"
         case .local:
             let name = model.draft.localModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Local · \(name.isEmpty ? model.draft.destinationAddress : name)"

@@ -237,14 +237,16 @@ public struct ProviderConfig: Sendable, Equatable {
     public let provider: ModelProvider
     public let model: String
     public let apiKey: String?
+    public let speed: ServiceSpeed
     public let effort: ReasoningEffort
     public let coordinates: CoordinateSpace
 
     public init(provider: ModelProvider = .openAI, model: String, apiKey: String? = nil,
-                effort: ReasoningEffort = .standard, coordinates: CoordinateSpace = .standard) {
+                effort: ReasoningEffort = .standard, speed: ServiceSpeed = .fast, coordinates: CoordinateSpace = .standard) {
         self.provider = provider
         self.model = model
         self.apiKey = provider.requiresKey ? apiKey : nil
+        self.speed = speed
         self.effort = effort
         self.coordinates = coordinates
     }
