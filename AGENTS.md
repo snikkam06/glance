@@ -10,10 +10,10 @@ Run these from the repository root on macOS 14 or later with Swift 5.10 or newer
 sw_vers -productVersion
 swift --version
 unset OPENAI_API_KEY SKYSTEER_LIVE_OPENAI
-CODESIGN_IDENTITY=- Scripts/package.sh --skip-cli --out "$PWD/dist/try"
+Scripts/package.sh --skip-cli --out "$PWD/dist/try"
 ```
 
-Packaging replaces the bundle in that directory, checks its plist, and verifies its signature. Without `CODESIGN_IDENTITY=-`, `Scripts/package.sh` auto-detects a valid `SkySteer Local Development`, `Apple Development`, or `Developer ID Application` certificate when available and falls back to ad-hoc signing (`-`). Report the full path to `dist/try/Open Voice Cursor.app`. Leave launch, key entry, and macOS permissions to the person at the Mac. The [first task](docs/setup.md#first-task) controls the Mac for real. `Scripts/try.sh` launches the app and is for a person at the keyboard.
+Packaging replaces the bundle in that directory, checks its plist, and verifies its signature. For upgrades use the same Developer ID Application identity as the installed fork. Pin its hash with `git config --local voicecursor.signingIdentity "<hash>"` before packaging. Verify the signed team and bundle identifier before replacing an installed app. Report the full path to `dist/try/Open Voice Cursor.app`. Leave launch, key entry, and macOS permissions to the person at the Mac. The [first task](docs/setup.md#first-task) controls the Mac for real. `Scripts/try.sh` launches the app and is for a person at the keyboard.
 
 ## When changing code
 
@@ -30,7 +30,7 @@ Open Voice Cursor keeps a single native macOS app built around `LiveBrain`, Open
 unset OPENAI_API_KEY SKYSTEER_LIVE_OPENAI
 swift build
 swift test
-CODESIGN_IDENTITY=- Scripts/package.sh --skip-cli
+Scripts/package.sh --skip-cli
 ```
 
 Keep unit tests offline. Use fake screens, models, and input sinks. Do not capture a real desktop, submit provider requests, or inject events as part of the build or test suite.
