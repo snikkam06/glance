@@ -4,7 +4,7 @@ Control your Mac by voice or text. Glance transcribes speech on your Mac and can
 
 Glance is an independent fork of [Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor). [Upstream benchmarks](docs/arena.md) cover the original app.
 
-[Download Glance for Apple silicon](https://github.com/snikkam06/glance/releases/tag/v0.1.6) or [build from source](#build-from-source). The download is Developer ID signed. Notarization is unverified, so macOS may block launch.
+[Download Glance for Apple silicon](https://github.com/snikkam06/glance/releases/tag/v0.1.6) or [build from source](#build-from-source). The v0.1.6 download is signed with Developer ID and notarized by Apple. The notarization ticket is stapled to the app.
 
 ### Talk to Visi
 
