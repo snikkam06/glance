@@ -429,10 +429,12 @@ struct PreferencesCard: View {
                 .accessibilityHint("Opens the choice of keys.")
             }
             if choosing { choices }
-            row("Use Mac pointer for menus", "Move your pointer for menus and hover in the active app.") {
-                Toggle("Use Mac pointer for menus", isOn: $alignMenuPointer)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    .disabled(model.hasLive || model.starting)
+            if model.vision == .passed {
+                row("Use Mac pointer for menus", "Move your pointer for menus and hover in the active app.") {
+                    Toggle("Use Mac pointer for menus", isOn: $alignMenuPointer)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(model.hasLive || model.starting)
+                }
             }
             if model.draft.provider == .openAI {
                 HStack(spacing: Theme.medium) {
