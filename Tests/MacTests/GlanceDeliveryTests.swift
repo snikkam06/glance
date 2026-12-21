@@ -4,50 +4,47 @@ import XCTest
 @testable import MacDesktop
 
 final class GlanceDeliveryTests: XCTestCase {
-    func testAlignmentHappensOnceBeforeDirectedClickAndNeverDuringPreparation() throws {
-        let sink = EventSink(), point = CGPoint(x: 310, y: 210)
-        var destination = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
-        let click = InputAction.click(point, count: 1)
-        XCTAssertNil(EventSink.alignment(for: click, destination: destination))
-        destination.alignCursor = true
-        for action in [click, .rightClick(point), .move(point)] {
-            XCTAssertEqual(EventSink.alignment(for: action, destination: destination), point)
+    func testAlignedEventsUseGlobalPointsAndOneOrderedSystemBatchWithoutPosting() throws {
+        let sink = EventSink(), point = CGPoint(x: 310.5, y: 210.25)
+        var target = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
+        target.alignCursor = true
+        let cases: [(InputAction, [CGEventType])] = [
+            (.click(point, count: 1), [.mouseMoved, .leftMouseDown, .leftMouseUp]),
+            (.rightClick(point), [.mouseMoved, .rightMouseDown, .rightMouseUp]),
+            (.move(point), [.mouseMoved])
+        ]
+        for (action, expected) in cases {
+            guard case .systemPointer(let recipient, let events) = try sink.delivery(for: action, destination: target)
+            else { return XCTFail("Expected foreground system delivery") }
+            XCTAssertEqual(recipient, target)
+            var sent: [CGEventType] = []
+            try EventSink.deliverSystemPointer(events, busy: false) {
+                sent.append($0.type)
+                XCTAssertEqual($0.location, point)
+                XCTAssertEqual($0.getIntegerValueField(.eventSourceUserData), sink.marker)
+            }
+            XCTAssertEqual(sent, expected)
+            XCTAssertThrowsError(try EventSink.deliverSystemPointer(events, busy: true) { _ in XCTFail() })
         }
         for action in [InputAction.dragDown(point), .dragMove(point), .dragUp(point), .scroll(point, lines: 2)] {
-            XCTAssertNil(EventSink.alignment(for: action, destination: destination))
-        }
-        guard case .pointer(_, let events) = try sink.delivery(for: click, destination: destination) else { return XCTFail() }
-        var sequence: [String] = []
-        try EventSink.deliverPointer(events, align: point, busy: { false }, warp: {
-            XCTAssertEqual($0, point)
-            sequence.append("align")
-            return .success
-        }, send: {
-            XCTAssertEqual(NSEvent(cgEvent: $0)?.windowNumber, destination.window)
-            XCTAssertEqual($0.location, point)
-            XCTAssertEqual($0.getIntegerValueField(.eventSourceUserData), sink.marker)
-            sequence.append($0.type == .mouseMoved ? "move" : $0.type == .leftMouseDown ? "down" : "up")
-        })
-        XCTAssertEqual(sequence, ["align", "move", "down", "up"])
-        func types(_ action: InputAction) throws -> [CGEventType] {
-            guard case .pointer(let pid, let events) = try sink.delivery(for: action, destination: destination)
-            else { XCTFail("Pointer used the keyboard path"); return [] }
-            XCTAssertEqual(pid, destination.pid)
-            return events.map(\.type)
-        }
-        XCTAssertEqual(try types(.rightClick(point)), [.mouseMoved, .rightMouseDown, .rightMouseUp])
-        XCTAssertEqual(try types(.move(point)), [.mouseMoved])
-        destination.alignCursor = false
-        XCTAssertEqual(try types(click), [.leftMouseDown, .leftMouseUp])
-        for held in [true, false] {
-            XCTAssertThrowsError(try EventSink.deliverPointer(events, align: point, busy: { held }, warp: { _ in
-                XCTAssertFalse(held)
-                return .failure
-            }, send: { _ in XCTFail("Unsafe or failed alignment must suppress the click") }))
+            guard case .pointer = try sink.delivery(for: action, destination: target) else { return XCTFail() }
         }
     }
 
-    func testAllPointerEventsAreWindowDirectedWithoutPosting() throws {
+    func testSystemHitTestRequiresBothTheForegroundAppAndExactWindow() throws {
+        let target = PointerDestination(pid: 42, window: 123, origin: .zero)
+        try EventSink.checkRecipient(target, hit: 123, front: 42)
+        XCTAssertThrowsError(try EventSink.checkRecipient(target, hit: 0, front: 42))
+        XCTAssertThrowsError(try EventSink.checkRecipient(target, hit: 124, front: 42))
+        XCTAssertThrowsError(try EventSink.checkRecipient(target, hit: 123, front: nil))
+        XCTAssertThrowsError(try EventSink.checkRecipient(target, hit: 123, front: 77))
+        let primary = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        XCTAssertEqual(EventSink.appKitPoint(CGPoint(x: 264.25, y: 103.5), primary: primary),
+                       CGPoint(x: 264.25, y: 852.5))
+        XCTAssertEqual(EventSink.appKitPoint(CGPoint(x: -50, y: -20), primary: primary), CGPoint(x: -50, y: 976))
+    }
+
+    func testIndependentPointerEventsAreWindowDirectedWithoutPosting() throws {
         let sink = EventSink(), point = CGPoint(x: 310, y: 210)
         let destination = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
         let symbol = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventGetWindowLocation"))

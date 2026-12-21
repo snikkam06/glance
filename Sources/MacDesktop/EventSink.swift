@@ -50,7 +50,16 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         let port = try listeningPort()
         guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
         let delivery = try delivery(for: action, destination: destination)
-        let alignment = Self.alignment(for: action, destination: destination)
+        if case .systemPointer(let target, let events) = delivery {
+            // AppKit hit testing may take time. Keep it outside the gate lock.
+            guard Thread.isMainThread, let point = events.first?.location else { throw Rejection.inputFailed }
+            try MainActor.assumeIsolated {
+                let screen = CGDisplayBounds(CGMainDisplayID())
+                let cocoa = Self.appKitPoint(point, primary: screen)
+                let hit = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
+                try Self.checkRecipient(target, hit: hit, front: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+            }
+        }
         let release: Bool
         if case .dragUp = action { release = true } else { release = false }
         let batch = Batch(delivery: delivery, port: port)
@@ -67,11 +76,13 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                         $0.post(tap: .cghidEventTap)
                     }
                 case .pointer(let pid, let events):
-                    try Self.deliverPointer(events, align: alignment, busy: {
-                        IsSecureEventInputEnabled() || [CGMouseButton.left, .right, .center].contains {
-                            CGEventSource.buttonState(.hidSystemState, button: $0)
-                        }
-                    }, warp: CGWarpMouseCursorPosition, send: { $0.postToPid(pid) })
+                    for event in events { event.postToPid(pid) }
+                case .systemPointer(_, let events):
+                    guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+                    let held = [CGMouseButton.left, .right, .center].contains {
+                        CGEventSource.buttonState(.hidSystemState, button: $0)
+                    }
+                    try Self.deliverSystemPointer(events, busy: held) { $0.post(tap: .cghidEventTap) }
                 }
             }
         }
@@ -98,14 +109,20 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         }
     }
 
-    /// Called inside the revocable post, never during preparation. A warp
-    /// changes the position read by polling apps without generating a second
-    /// input event. Keep every button event addressed to the checked window.
-    static func deliverPointer(_ events: [CGEvent], align point: CGPoint?, busy: () -> Bool,
-                               warp: (CGPoint) -> CGError, send: (CGEvent) -> Void) throws {
-        if let point {
-            guard !busy(), warp(point) == .success else { throw Rejection.inputFailed }
-        }
+    /// Only the AppKit hit test uses a lower-left origin. Quartz events
+    /// already use global display points, including on Retina displays.
+    static func appKitPoint(_ point: CGPoint, primary: CGRect) -> CGPoint {
+        CGPoint(x: point.x, y: primary.maxY - point.y)
+    }
+
+    static func checkRecipient(_ target: PointerDestination, hit: Int, front: pid_t?) throws {
+        guard target.pid == front, target.window == hit else { throw Rejection.windowChanged }
+    }
+
+    static func deliverSystemPointer(_ events: [CGEvent], busy: Bool, send: (CGEvent) -> Void) throws {
+        guard !busy else { throw Rejection.inputFailed }
+        // Dispatch the ordered sequence under the gate. Never retry a click
+        // through a second transport or leave a button down on cancellation.
         for event in events { send(event) }
     }
 
@@ -117,6 +134,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     enum Delivery {
         case keyboard([CGEvent])
         case pointer(pid_t, [CGEvent])
+        case systemPointer(PointerDestination, [CGEvent])
     }
 
     // CGEvent.postToPid skips WindowServer's global hit testing. AppKit needs
@@ -130,7 +148,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         return unsafeBitCast(symbol, to: SetLocation.self)
     }()
 
-    /// Never post a pointer through the HID tap, even when a target is missing.
+    /// System routing requires an explicitly aligned foreground target.
     func delivery(for action: InputAction, destination: PointerDestination?) throws -> Delivery {
         switch action {
         case .key, .text: return .keyboard(try build(action))
@@ -139,20 +157,17 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         guard let destination, destination.pid > 0, destination.pid != getpid(),
               destination.window > 0, UInt32(exactly: destination.window) != nil,
               destination.origin.x.isFinite, destination.origin.y.isFinite else { throw Rejection.unknownTarget }
+        if let point = Self.alignment(for: action, destination: destination) {
+            // Let WindowServer convert the global location for the receiving
+            // window. A real move also updates hover tracking before down/up.
+            var events = try build(.move(point))
+            if case .move = action {} else { events += try build(action) }
+            return .systemPointer(destination, events)
+        }
         guard let setLocation = Self.setWindowLocation, let number = CGEventField(rawValue: 51) else {
             throw Rejection.inputFailed
         }
-        // Warping updates the system position but sends no mouseMoved. Custom
-        // lists often track their active row from that event. Queue it ahead of
-        // the button pair, addressed to the very same window, in one gated post.
-        var events: [CGEvent] = []
-        if let point = Self.alignment(for: action, destination: destination) {
-            switch action {
-            case .click, .rightClick: events = try build(.move(point))
-            default: break
-            }
-        }
-        events += try build(action)
+        let events = try build(action)
         let id = Int64(destination.window)
         for event in events {
             let local = CGPoint(x: event.location.x - destination.origin.x, y: event.location.y - destination.origin.y)
