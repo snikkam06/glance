@@ -356,6 +356,7 @@ struct StepContext {
     private(set) var beforeClick: LiveFrame?
     /// Accessibility could not say what is at the target of the latest command, or what has the keyboard. It runs all the same.
     private(set) var unreadable = false
+    private(set) var menuTarget = false
     private let quick = QuickGuard()
 
     /// What already shows that the latest command worked, without another look at the screen.
@@ -385,7 +386,7 @@ struct StepContext {
     }
 
     func perform(_ step: Step, _ context: StepContext) async -> Outcome {
-        (posted, beforeClick, evidence, unreadable) = (nil, nil, .none, false)
+        (posted, beforeClick, evidence, unreadable, menuTarget) = (nil, nil, .none, false, false)
         do { return try await run(step, context) } catch let refusal as Refusal {
             return .refused(code: refusal.code, message: refusal.message, reason: refusal.reason, changed: refusal.changed)
         } catch let rejection as Rejection {
@@ -417,6 +418,9 @@ struct StepContext {
         if step.command.isPointer || step.command.isScroll { try await clearCapsule(from: points) }
         // While the button is held the dragged item moves with the pointer, so what is in front there says nothing.
         let holding = gate.isHolding
+        if holding, step.name == "menu" {
+            throw Refusal(code: "held", message: "release the mouse before navigating menus", reason: .invalid)
+        }
         switch step.command {
         case .move, .wait: break
         case .release: if !holding { throw Refusal(code: "not_held", message: "no mouse button is held", reason: .invalid) }
@@ -427,6 +431,7 @@ struct StepContext {
         try await waitForFocus(step, turn: context.turn)
         let inspected = try inspect(step, points, turn: context.turn)
         let target = inspected.targets.first ?? LiveTarget()
+        menuTarget = !holding && target.isMenuControl
         let fronts = inspected.fronts
         if let click = context.expectedClick {
             guard !desktop.secureInput, !desktop.ownsKeyboard, desktop.frontApp()?.pid == click.target.pid,

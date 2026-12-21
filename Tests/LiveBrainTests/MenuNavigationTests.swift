@@ -1,0 +1,195 @@
+import CoreVideo
+import SkySteerCore
+import XCTest
+@testable import LiveBrain
+
+@MainActor final class MenuNavigationTests: XCTestCase {
+    private let desktop = FakeDesktop(), sink = RecordingSink(), events = Collector(), calls = Counter()
+    private let calm = [UInt8](repeating: 80, count: Signature.rows * Signature.columns)
+    private lazy var frames = FakeFrames(makeFrame(id: 1, signature: calm))
+
+    private func start(_ replies: [[String]], adaptive: Bool = false,
+                       check: @escaping @Sendable (Int, [String: Any]) -> Void = { _, _ in }) -> LiveBrain {
+        var options = LiveOptions()
+        options.liveMode = true
+        options.settle = 10
+        options.maxTurns = replies.count + 1
+        options.effort = "none"
+        options.adaptiveReasoning = adaptive
+        let calls = calls
+        let brain = LiveBrain(options: options, key: "offline", frames: frames, desktop: desktop, sink: sink,
+                              log: nil, onEvent: events.add, reader: { request, _, first, line in
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+            first()
+            if (body["instructions"] as? String)?.hasPrefix("Advise a colleague") == true { line("skip"); return }
+            let n = calls.next()
+            check(n, body)
+            for item in n <= replies.count ? replies[n - 1] : ["done"] { line(item) }
+        })
+        brain.start()
+        brain.submit("Choose the specified item")
+        return brain
+    }
+
+    private func finish(_ brain: LiveBrain) async {
+        let finished = await waitUntil { !brain.isTaskOpen }
+        XCTAssertTrue(finished)
+        brain.shutdown()
+    }
+
+    func testMenuSyntaxRequiresAnExplicitAction() throws {
+        XCTAssertEqual(try Step(line: "menu 20 30 click").command, .click(x: 20, y: 30, .left))
+        XCTAssertEqual(try Step(line: "menu 20 30 right").command, .click(x: 20, y: 30, .right))
+        XCTAssertEqual(try Step(line: "menu 20 30 hover").command, .move(x: 20, y: 30))
+        for line in ["menu 1 2", "menu 1 2 double", "menu nan 2 hover", "menu 1 2 click extra"] {
+            XCTAssertThrowsError(try Step(line: line))
+        }
+        XCTAssertFalse(LiveProfile.localCommands.contains("menu"))
+    }
+
+    func testCustomMenuWaitsPastHighlightAndShowsExpandedSubmenuBeforeSelecting() async throws {
+        desktop.targets = [LiveTarget(), LiveTarget(), LiveTarget()]
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 400, 240, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+        let native = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(native, [])
+        memset(CVPixelBufferGetBaseAddress(native), 90, CVPixelBufferGetDataSize(native))
+        CVPixelBufferUnlockBaseAddress(native, [])
+        let brain = start([["menu 40 10 click", "click 150 80"], ["menu 80 50 hover", "key return"],
+                           ["click 150 65"], ["done"]]) { n, body in
+            if n == 1 {
+                XCTAssertTrue((body["instructions"] as? String)?.contains("menu x y hover") == true)
+            }
+            if n == 3 {
+                let input = body["input"] as? [[String: Any]]
+                let parts = input?.last?["content"] as? [[String: Any]]
+                XCTAssertEqual(parts?.filter { $0["type"] as? String == "input_image" }.count, 2)
+                XCTAssertTrue((parts?.first?["text"] as? String)?.contains("changed area") == true)
+            }
+        }
+        let hovering = await waitUntil { self.sink.actions.count == 2 }
+        XCTAssertTrue(hovering)
+        let frame = try XCTUnwrap(frames.latest)
+        var signature = calm
+        // A prior row loses its highlight while the hovered parent gains one.
+        for x in 10...28 {
+            signature[6 * Signature.columns + x] = 20
+            signature[16 * Signature.columns + x] = 200
+        }
+        func show(_ id: Int) {
+            frames.latest = LiveFrame(id: id, jpeg: frame.jpeg, geometry: frame.geometry, capturedAt: nowMs(),
+                                      signature: signature, pixels: frame.pixels, width: frame.width, height: frame.height,
+                                      original: OriginalBuffer(native))
+        }
+        show(2)
+        try await Task.sleep(for: .milliseconds(190))
+        XCTAssertEqual(calls.count, 2, "A row highlight alone must not end the hover")
+        for y in 16...30 {
+            for x in 29...59 { signature[y * Signature.columns + x] = 190 }
+        }
+        show(3)
+        await finish(brain)
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: 40, y: 10), count: 1), .move(CGPoint(x: 80, y: 50)),
+                                      .click(CGPoint(x: 150, y: 65), count: 1)])
+        XCTAssertEqual(events.events.filter { $0.kind == .request }.compactMap(\.frameID), [1, 1, 3, 3])
+    }
+
+    func testNamedMenuItemUsesForegroundPopupOverAnotherWindow() async {
+        let point = CGPoint(x: 80, y: 40)
+        let item = known("Open", role: "AXMenuItem")
+        desktop.targets = [item, item]
+        desktop.matches = [point]
+        desktop.windowList = [WindowStamp(id: 12, pid: 42, bounds: desktop.display(), isOwn: false, layer: 101),
+                              WindowStamp(id: 20, pid: 71, bounds: desktop.display(), isOwn: false)]
+        await finish(start([["click_label Open", "key return"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.click(point, count: 1)])
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testForeignOverlayCannotReceiveNamedMenuClicks() async {
+        desktop.matches = [CGPoint(x: 80, y: 40)]
+        desktop.targets = [known("Open", role: "AXMenuBarItem")]
+        desktop.windowList.insert(WindowStamp(id: 12, pid: 71, bounds: desktop.display(), isOwn: false, layer: 101), at: 0)
+        await finish(start([["click_label Open", "key return"]]))
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testNativePopupIsABoundaryEvenForOrdinaryClicks() async {
+        desktop.targets = [known("Options", role: "AXPopUpButton")]
+        await finish(start([["click 60 30", "key return", "click 60 55"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: 60, y: 30), count: 1)])
+    }
+
+    func testStopDuringHoverDropsDependentInput() async {
+        let brain = start([["menu 50 20 hover", "click 100 20"], ["key return"]])
+        let sent = await waitUntil { !self.sink.actions.isEmpty }
+        XCTAssertTrue(sent)
+        brain.stopTask()
+        await finish(brain)
+        XCTAssertEqual(sink.actions, [.move(CGPoint(x: 50, y: 20))])
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testNearbyRepeatedMenuAttemptsReplanWithoutSendingAgain() async {
+        await finish(start([["menu 80 30 click"], ["menu 82 31 click"], ["menu 79 29 click", "key return"],
+                            ["menu 80 31 click", "click 20 20"]]))
+        XCTAssertEqual(sink.actions.count, 2)
+        XCTAssertEqual(calls.count, 4)
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testChangedScreenAllowsTheSamePointOnTheNextLevel() {
+        var watch = ProgressWatch()
+        func item(_ y: Double, _ image: [UInt8]) -> ProgressWatch.Entry {
+            .init(action: .move(x: 60, y: y), pid: 42, window: 1, focus: nil,
+                  image: image, geometry: makeFrame(id: 1).geometry, menu: true)
+        }
+        watch.sent(item(40, calm))
+        watch.sent(item(41, calm))
+        XCTAssertFalse(watch.repeats(item(40, calm.map { $0 + 50 })))
+        XCTAssertFalse(watch.repeats(item(54, calm)))
+        XCTAssertTrue(watch.repeats(item(39, calm)))
+    }
+
+    func testCorrectionDuringHoverDiscardsMenuObservation() async {
+        let brain = start([["menu 50 20 hover", "click 100 20"], ["done"]]) { n, body in
+            if n == 2 {
+                let input = body["input"] as? [[String: Any]]
+                let parts = input?.last?["content"] as? [[String: Any]]
+                XCTAssertFalse((parts?.first?["text"] as? String)?.contains("menu expansion") == true)
+            }
+        }
+        let sent = await waitUntil { !self.sink.actions.isEmpty }
+        XCTAssertTrue(sent)
+        brain.submit("Leave it open")
+        await finish(brain)
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(sink.actions, [.move(CGPoint(x: 50, y: 20))])
+    }
+
+    func testInterleavedMoveAndKeyRecoveryIsAdvisoryAndBoostsOneDecision() async {
+        await finish(start([["move 50 60", "key f3"], ["click 42 40"], ["move 52 59", "key f3"],
+                            ["click 57 36"], ["move 51 63", "key f3"], ["key down"], ["done"]], adaptive: true) { n, body in
+            if n == 6 {
+                let input = body["input"] as? [[String: Any]]
+                XCTAssertTrue(input?.contains { ($0["content"] as? String)?.contains("switch routes") == true } == true)
+            }
+            XCTAssertEqual((body["reasoning"] as? [String: String])?["effort"], n == 6 ? "medium" : "none")
+        })
+        XCTAssertEqual(calls.count, 7)
+        XCTAssertEqual(sink.actions.count, 9)
+    }
+
+    func testDifferentAppsScreensAndShortcutsDoNotCountAsTheSameRoute() {
+        var watch = ProgressWatch()
+        let screen = makeFrame(id: 1, signature: calm)
+        let other = makeFrame(id: 2, signature: calm.map { $0 + 40 })
+        let batch: [LiveCommand] = [.move(x: 45, y: 55), .key(KeyChord("f3")!)]
+        XCTAssertFalse(watch.recurringRoute(batch, pid: 42, frame: screen))
+        XCTAssertFalse(watch.recurringRoute(batch, pid: 99, frame: screen))
+        XCTAssertFalse(watch.recurringRoute(batch, pid: 42, frame: other))
+        XCTAssertFalse(watch.recurringRoute([batch[0], .key(KeyChord("f4")!)], pid: 42, frame: screen))
+        XCTAssertFalse(watch.recurringRoute(batch, pid: 42, frame: screen))
+    }
+}

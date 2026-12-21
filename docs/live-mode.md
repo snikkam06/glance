@@ -9,9 +9,15 @@ In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start No
 - After a known navigation or focus change, the model can ask the Mac to check for a browser, a text field or a named control. A named click requires one exact Vision text match plus a matching Accessibility control in the foreground application. The app checks the target again before input. Ambiguous matches and failed checks discard dependent commands and prompt a fresh look.
 - Repeated actions on matching screens and navigation cycles trigger a change of strategy. If the same attempt stalls again the task pauses. Use **Continue** or give a new instruction.
 
+## Navigating menus
+
+Glance can open a menu, right-click for a context menu or hover over a submenu row. Each menu step ends the current batch of commands. Glance watches for the list to expand before taking the next look. A row can light up before its submenu appears, so a hover allows up to 480 ms for expansion plus a short settling period. This works from screen changes even when an app draws its own menus.
+
+Live Mode also takes a fresh look after a right-click or a click on a menu control identified by Accessibility. If similar pointer actions and shortcuts recur on similar screens, Glance asks the model to check progress and try a different route if needed. Adaptive reasoning can raise the effort for that next decision. Some apps read the physical mouse position and ignore the independent pointer. Keyboard navigation or command search can help in those apps.
+
 ## What leaves the Mac
 
-Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. Read-only voice previews use a smaller overview when it reduces the encoded size.
+Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step, Glance can include a close-up of the changed area automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
 
 Act while speaking can use up to two preview updates per utterance. When the same screen is still visible an updated transcript can steer an in-flight preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
 

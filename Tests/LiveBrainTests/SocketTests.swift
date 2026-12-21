@@ -51,6 +51,30 @@ import SkySteerCore
 
     // MARK: Going on from the last reply
 
+    func testMenuStepChecksFreshScreenWithoutChainingUnexecutedLines() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            switch request.number {
+            case 1: request.answer(["menu 40 20 click"])
+            case 2: request.answer(["menu 80 50 hover", "click 110 80"])
+            default: request.answer(["done"])
+            }
+        }
+        defer { brain.shutdown() }
+        await run(brain, "Show the submenu")
+        XCTAssertEqual(https.count, 0)
+        XCTAssertEqual(server.requests.count, 3)
+        let second = try XCTUnwrap(server.requests.dropFirst().first)
+        XCTAssertEqual(second.body["previous_response_id"] as? String, "resp-1")
+        XCTAssertTrue(second.text.contains("Menu step ended the reply"))
+        XCTAssertGreaterThanOrEqual(second.pictures, 1)
+        let last = try XCTUnwrap(server.requests.last)
+        XCTAssertNil(last.body["previous_response_id"])
+        XCTAssertFalse(last.text.contains("click 110 80"))
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: 40, y: 20), count: 1), .move(CGPoint(x: 80, y: 50))])
+    }
+
     func testAvatarCueInSubscriptionStreamNeedsNoExtraRequest() async throws {
         let brain = try start(key: PlanAccess.reference) { request, _ in
             request.answer(["visi warm soft-nod", "done"])

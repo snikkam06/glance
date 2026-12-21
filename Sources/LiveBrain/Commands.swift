@@ -85,6 +85,8 @@ struct CommandSpec {
         .init(name: "wait", help: "Wait for the screen to change.",
               params: [.init(name: "ms", kind: .number, help: "Milliseconds, up to 5000.")]),
         .init(name: "move", help: "Move the pointer without clicking, for example to show a menu or tooltip.", params: xy),
+        .init(name: "menu", help: "Open one visible menu level, then stop for a fresh image. Hover a submenu row to expand it.", params: xy + [
+            .init(name: "kind", kind: .word(["click", "right", "hover"]), help: "Click, right-click or hover.")]),
         .init(name: "hold", help: "Press the mouse button and keep it down. Only move, wait and release may follow; it is let go "
               + "at the end of your reply at the latest. Use drag for a plain drag.", params: xy),
         .init(name: "release", help: "Let go of the held mouse button at a point.", params: xy),
@@ -188,6 +190,14 @@ extension Step {
         case "open_app": command = .openApp(try text("name"))
         case "wait": command = .wait(ms: Int(min(5000, max(0, try number("ms")))))
         case "move": command = .move(x: try number("x"), y: try number("y"))
+        case "menu":
+            let x = try number("x"), y = try number("y")
+            switch try text("kind") {
+            case "click": command = .click(x: x, y: y, .left)
+            case "right": command = .click(x: x, y: y, .right)
+            case "hover": command = .move(x: x, y: y)
+            default: throw CommandError(message: "menu: expected click, right or hover", code: CommandError.unsupportedValue)
+            }
         case "hold": command = .hold(x: try number("x"), y: try number("y"))
         case "release": command = .release(x: try number("x"), y: try number("y"))
         case "list_apps": command = .listApps
@@ -319,7 +329,7 @@ extension Step {
     private static let multiline: Set<String> = ["note", "notes_rewrite"]
 
     private static let listMarker = try! NSRegularExpression(pattern: #"^(?:[-*\u2022]|\d{1,2}[.)])\s+"#)
-    private static let pointerVerb = try! NSRegularExpression(pattern: #"^(?:click|drag|scroll|wait|move|hold|release|inspect)\b"#)
+    private static let pointerVerb = try! NSRegularExpression(pattern: #"^(?:click|drag|scroll|wait|move|menu|hold|release|inspect)\b"#)
 
     /// Strips harmless formatting models add around a command: list markers, wrapping backticks, and
     /// commas, parentheses or a final period around coordinates. Typed text is never changed.
@@ -368,7 +378,8 @@ extension Step {
         case .openApp: return "open_app"
         case .wait: return "wait"
         case .done: return "done"
-        case .move, .hold, .release, .listApps, .inspect, .askUser, .note, .rewriteNotes, .answer, .finish, .cancelCurrentTask: return name
+        case .move: return "move"
+        case .hold, .release, .listApps, .inspect, .askUser, .note, .rewriteNotes, .answer, .finish, .cancelCurrentTask: return name
         }
     }
 

@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Glance checks each menu level on a fresh screen, waits for delayed submenus and can zoom in on small rows. Live Mode recognizes repeated navigation even when the pointer lands a few pixels away.
 - The agent pointer stays visible for quick shortcuts and holds the last pointer target for at least half a second on completion. It faces inward at screen edges, and finishing one task no longer hides the next task’s pointer.
 - ChatGPT subscription tasks keep a persistent WebSocket and reuse the previous response. Incomplete replies and optional voice previews stay separate from new commands. A temporary connection failure can recover during the same task.
 - Screen waits react to changes during loading and combine animation frames locally. A linked request can reuse the identical screenshot after waiting. Three missed pointer targets without progress or five unchanged wait-only turns pause the task with Continue available.

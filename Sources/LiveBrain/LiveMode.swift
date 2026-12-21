@@ -133,13 +133,72 @@ struct ProgressWatch {
         let focus: ElementRef?
         let image: [UInt8]
         let geometry: LiveGeometry
+        var menu = false
 
         func matches(_ other: Entry) -> Bool {
-            pid == other.pid && window == other.window && focus == other.focus && action == other.action &&
-            geometry == other.geometry && !SceneClock.differs(image, other.image)
+            guard pid == other.pid, window == other.window, focus == other.focus,
+                  geometry == other.geometry, !SceneClock.differs(image, other.image) else { return false }
+            if action == other.action { return true }
+            // Minor re-aiming on the same menu row must not restart the retry
+            // budget. Keep exact comparisons for other work such as drawing.
+            guard menu || other.menu else { return false }
+            switch (action, other.action) {
+            case let (.click(x, y, a), .click(u, v, b)):
+                return a == b && abs(x - u) <= 6 && abs(y - v) <= 3
+            case let (.move(x, y), .move(u, v)):
+                return abs(x - u) <= 6 && abs(y - v) <= 3
+            default: return false
+            }
         }
     }
     private var entries: [Entry] = []
+    private struct Route {
+        let commands: [LiveCommand]
+        let pid: Int32
+        let geometry: LiveGeometry
+        let screen: [UInt8]
+
+        func resembles(_ other: Route) -> Bool {
+            guard pid == other.pid, geometry == other.geometry, commands.count == other.commands.count else { return false }
+            for (lhs, rhs) in zip(commands, other.commands) {
+                switch (lhs, rhs) {
+                case let (.move(x, y), .move(u, v)):
+                    guard abs(x - u) <= 32, abs(y - v) <= 32 else { return false }
+                case let (.click(x, y, a), .click(u, v, b)):
+                    guard a == b, abs(x - u) <= 12, abs(y - v) <= 5 else { return false }
+                default: guard lhs == rhs else { return false }
+                }
+            }
+            // Allow a transient panel, focus ring or highlight to differ. This
+            // is deliberately weaker than the check which can block input.
+            var changes = 0
+            for i in screen.indices where abs(Int(screen[i]) - Int(other.screen[i])) > 12 {
+                changes += 1
+                if changes > screen.count / 16 { return false }
+            }
+            return true
+        }
+    }
+    private var routes: [Route] = []
+
+    /// Intervening clicks and slight aim changes can hide repeated attempts
+    /// to open the same menu. Advise a different route without treating a
+    /// similar screen as proof that an edit failed or should be repeated.
+    mutating func recurringRoute(_ batch: [LiveCommand], pid: Int32?, frame: LiveFrame) -> Bool {
+        guard let pid, frame.signature.count == Signature.columns * Signature.rows,
+              batch.allSatisfy({ command in
+                  switch command {
+                  case .move, .key, .click: return true
+                  default: return false
+                  }
+              }) else { routes.removeAll(); return false }
+        let route = Route(commands: batch, pid: pid, geometry: frame.geometry, screen: frame.signature)
+        let repeated = batch.contains(where: \.isPointer) && routes.filter { $0.resembles(route) }.count >= 2
+        if repeated { routes.removeAll() }
+        routes.append(route)
+        routes = Array(routes.suffix(10))
+        return repeated
+    }
     private var refused: Entry?
     private(set) var strikes = 0
     private(set) var labelFailures = 0

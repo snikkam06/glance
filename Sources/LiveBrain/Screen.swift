@@ -137,6 +137,7 @@ struct ClickResult {
 
 /// How new the next look has to be after the commands of one turn.
 struct Pacing {
+    var menu: MenuTransition?
     /// When the last real input ended, and the last wait.
     var input: Double?, wait: Double?
     /// Set only when a single left click was all the turn did.

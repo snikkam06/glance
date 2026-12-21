@@ -12,7 +12,7 @@ enum TraceSchema {
         "command_ready", "command_executed", "command_refused", "line_rejected", "no_command",
         // Only in logs of versions that asked for approval.
         "approval_asked", "approval_answered",
-        "task_continued", "checking_result", "looked_closer", "strategy_started", "strategy_used",
+        "task_continued", "checking_result", "looked_closer", "strategy_started", "strategy_used", "navigation_recovery",
         // Lengths only: notes and answers are task content.
         "note_kept", "answer_given",
         // The talk key, and the moment the words said with it were back.

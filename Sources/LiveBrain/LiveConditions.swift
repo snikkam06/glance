@@ -28,6 +28,12 @@ enum LiveCondition: Equatable {
     }
 }
 
+extension LiveTarget {
+    var isMenuControl: Bool {
+        lineage.contains { $0.pid == pid && ["AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton"].contains($0.role) }
+    }
+}
+
 struct ConditionalClick {
     let label: String
     let target: ElementRef
@@ -37,7 +43,7 @@ struct ConditionalClick {
 
     static func matches(_ target: LiveTarget, label: String, pid: Int32) -> Bool {
         target.pid == pid && target.element?.pid == pid && target.isPassword == false &&
-        target.lineage.contains { $0.pid == pid && ["AXButton", "AXMenuButton", "AXLink", "AXTab", "AXMenuItem"].contains($0.role) } &&
+        (target.isMenuControl || target.lineage.contains { $0.pid == pid && ["AXButton", "AXLink", "AXTab"].contains($0.role) }) &&
         LiveCondition.normalized(target.label) == LiveCondition.normalized(label)
     }
 }
@@ -140,9 +146,13 @@ enum LocalRecognition {
                            let fraction = QuickGuard.changedFraction(frame, current, at: pixel), fraction <= QuickGuard.maxChangedFraction {
                             if case .text = condition { return .ready }
                             let windows = desktop.windows()
-                            guard WindowList.top(at: point, in: windows)?.pid == pid else { return .unavailable }
                             let target = desktop.target(at: point)
-                            guard ConditionalClick.matches(target, label: label, pid: pid),
+                            // A menu can extend beyond its app's normal window. Require the menu
+                            // itself to belong to the foreground app, even over another document.
+                            let hit = WindowList.hit(at: point, in: windows)
+                            let owner = target.isMenuControl ? hit.front : hit.top
+                            guard owner?.pid == pid, owner?.isOwn == false,
+                                  ConditionalClick.matches(target, label: label, pid: pid),
                                   let element = target.element else { return .unavailable }
                             return .click(ConditionalClick(label: label, target: element, pixel: pixel, frame: frame, windows: windows))
                         }

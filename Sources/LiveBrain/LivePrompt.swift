@@ -57,7 +57,10 @@ public enum LivePrompt {
         \(behavior)
         \(resume)Reply only with commands, one per line, no other text. Each line runs as soon as it is complete. At most 6 lines, \
         then you receive a new image; stop earlier when the next command depends on seeing the result.
-        Prefer open_app and known shortcuts over menus. Group predictable steps like focus, type and Return in one reply \
+        Prefer open_app and known shortcuts. For menus, including custom ones, use menu x y click on the opener or menu x y right for a context menu. \
+        Use menu x y hover on a visible submenu parent. End the reply at each level. Check the new image for the expanded list, \
+        then click the visible final row. If the app ignores the independent pointer, try keyboard navigation or command search. \
+        Confirm the highlighted item before Return. Group predictable steps like focus, type and Return in one reply \
         when the target is certain. \(transition) The app automatically watches \
         for screen changes after input. Omit routine waits and only wait while a necessary result is visibly pending.
         A result that says sent means macOS took the input, not that it worked: the next image tells. When the instruction is \
