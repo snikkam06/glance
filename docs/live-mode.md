@@ -17,7 +17,11 @@ Glance can open a menu, right-click for a context menu or hover over a submenu r
 
 Live Mode also watches for menus after a right-click, a click on a native menu control or a move followed by a keyboard shortcut. It checks for a new pop-up window and local color changes. If the result is unclear, it can show the model the area around the target without assuming that a menu appeared.
 
-Similar navigation on similar screens prompts a change of strategy. Adaptive reasoning can raise the effort for that next decision. On a matching screen in the same window, Glance withholds a third visit to the same menu target or a fourth attempt at the same move and shortcut. This also drops later commands in that reply. If the model tries the blocked route again, the task pauses. Ordinary changes of menu level and different rows can still proceed.
+Glance remembers a menu through a few turns of typing and inspection in the same window. With pointer alignment on, it sends the window a mouse movement before clicking so custom menus can update their active row.
+
+Glance sends individual characters and presses and releases shortcut modifiers. After typing a search or moving the selection, it takes another look before pressing Return. It checks readable field text locally. For custom fields that hide their value, the model needs a new image after typing to check the text and highlighted item. This can add one model request. A browser address can go through in one reply if Glance confirms the entire value in the field it checked. Glance discards any withheld Return. It never sends it automatically later.
+
+Similar navigation on similar screens prompts a change of strategy. Adaptive reasoning can raise the effort for that next decision. On a matching screen in the same window, Glance withholds a third visit to the same menu target or a fourth attempt at the same navigation shortcut with the same focus. Typing into a panel and dismissing it no longer clears previous attempts. This also drops later commands in a blocked reply. If the model tries the blocked route again, the task pauses. Ordinary changes of menu level and different rows can still proceed.
 
 ## What leaves the Mac
 
