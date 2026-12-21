@@ -6,11 +6,13 @@ import XCTest
     private final class Sink: PreparedInputSink, @unchecked Sendable {
         private let lock = NSLock()
         private var sent: [PointerDestination?] = []
+        private var recorded: [InputAction] = []
+        var actions: [InputAction] { lock.withLock { recorded } }
         var destinations: [PointerDestination?] { lock.withLock { sent } }
         func checkListening() throws {}
         func perform(_ action: InputAction) throws { XCTFail("Bypassed preparation") }
         func prepare(_ action: InputAction, destination: PointerDestination?) throws -> @Sendable () throws -> Void {
-            { [self] in lock.withLock { sent.append(destination) } }
+            { [self] in lock.withLock { sent.append(destination); recorded.append(action) } }
         }
     }
 
@@ -19,6 +21,35 @@ import XCTest
         var actions: [InputAction] = []
         func moveAside() {}
         func pointerPosted(_ action: InputAction) { actions.append(action) }
+    }
+
+    func testScaledMenuOpenerHoverAndSelectionUseGlobalPointsAcrossPopupWindows() async throws {
+        let sink = Sink(), desktop = FakeDesktop(), gate = LiveGate()
+        let display = CGRect(x: -1500, y: 25, width: 1500, height: 900)
+        let geometry = LiveGeometry(display: display, longEdge: 1000)
+        desktop.displayRect = display
+        desktop.windowList = [WindowStamp(id: 10, pid: 42, bounds: display, isOwn: false)]
+        let frame = LiveFrame(id: 1, jpeg: Data(), geometry: geometry, capturedAt: nowMs())
+        let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame))
+        let commands = ["menu 200 40 click", "menu 230 80 hover", "menu 350 120 click"]
+        for (index, line) in commands.enumerated() {
+            if index > 0 {
+                let bounds = CGRect(x: -1300 + 120 * index, y: 110, width: 220, height: 240)
+                desktop.windowList.insert(WindowStamp(id: 10 + index, pid: 42, bounds: bounds, isOwn: false, layer: 101), at: 0)
+            }
+            desktop.targets = [LiveTarget()]
+            let context = StepContext(run: gate.ticket, turn: index + 1, frame: frame,
+                                      windows: desktop.windowList, front: 42, alignMenuPointer: true)
+            let outcome = await executor.perform(try Step(line: line), context)
+            XCTAssertTrue(outcome.ran)
+            XCTAssertTrue(executor.systemPointer)
+        }
+        XCTAssertEqual(sink.destinations.map { $0?.window }, [10, 11, 12])
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: -1200, y: 85), count: 1),
+                                      .move(CGPoint(x: -1155, y: 145)),
+                                      .click(CGPoint(x: -975, y: 205), count: 1)])
+        XCTAssertNil(geometry.point(1000, 50))
+        XCTAssertNil(LiveGeometry(display: .zero, pixels: geometry.pixels).point(20, 20))
     }
 
     func testOnlyCheckedForegroundMenuAndHoverTargetsAlignTheCursor() async throws {
@@ -40,8 +71,9 @@ import XCTest
         try await perform("menu 70 20 hover")
         context.alignMenuPointer = true
         desktop.front = (71, "com.example.other")
-        try await perform("menu 70 20 click")
-        XCTAssertEqual(sink.destinations.map { $0?.alignCursor }, [true, true, false, true, false, false])
+        let changed = await executor.perform(try Step(line: "menu 70 20 click"), context)
+        XCTAssertFalse(changed.ran)
+        XCTAssertEqual(sink.destinations.map { $0?.alignCursor }, [true, true, false, true, false])
         desktop.front = (42, "com.example.editor")
         desktop.targets = [known("Secret", role: "AXTextField", isPassword: true)]
         let blocked = await executor.perform(try Step(line: "menu 70 20 hover"), context)
@@ -49,7 +81,7 @@ import XCTest
         gate.advance(stop: true)
         let stopped = await executor.perform(try Step(line: "menu 70 20 hover"), context)
         XCTAssertFalse(stopped.ran)
-        XCTAssertEqual(sink.destinations.count, 6)
+        XCTAssertEqual(sink.destinations.count, 5)
     }
 
     func testWindowUnderPointReceivesClickAndScrollOnlyAfterChecks() async throws {

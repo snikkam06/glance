@@ -22,9 +22,15 @@ public struct LiveGeometry: Equatable, Sendable {
     }
 
     public func point(_ x: Double, _ y: Double) -> CGPoint? {
-        guard x.isFinite, y.isFinite, x >= 0, y >= 0, x < pixels.width, y < pixels.height else { return nil }
-        return CGPoint(x: display.minX + x * display.width / pixels.width,
-                       y: display.minY + y * display.height / pixels.height)
+        guard x.isFinite, y.isFinite, pixels.width.isFinite, pixels.height.isFinite,
+              display.size.width > 0, display.size.height > 0,
+              x >= 0, y >= 0, x < pixels.width, y < pixels.height else { return nil }
+        // Use the actual, independently rounded image dimensions. The backing
+        // scale and the recipient window's origin have no part in this mapping.
+        let point = CGPoint(x: display.minX + x * display.width / pixels.width,
+                            y: display.minY + y * display.height / pixels.height)
+        guard point.x.isFinite, point.y.isFinite, display.contains(point) else { return nil }
+        return point
     }
 }
 

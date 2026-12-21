@@ -73,7 +73,8 @@ public final class LiveRunLog: @unchecked Sendable {
     /// `posted` is the real input that went out, also when the command was refused halfway.
     func command(_ step: Step, _ outcome: Outcome, on frame: LiveFrame, current: LiveFrame?, position: Int, readyAt: Double,
                  action: Int?, state: ActionRecord.State, utterance: Int, guardMs: Double? = nil,
-                 posted: (first: Double, count: Int)? = nil, wokeEarly: Bool = false, unreadable: Bool = false) {
+                 posted: (first: Double, count: Int)? = nil, wokeEarly: Bool = false, unreadable: Bool = false,
+                 systemPointer: Bool = false) {
         let cells = current?.changedCells(since: frame) ?? 0, stale = current?.differsMaterially(from: frame) ?? false
         var fields: [String: Any] = ["name": step.name, "frame_ms": frame.capturedAt, "position": position, "stale": stale,
                                      "changed_cells": cells, "utterance": utterance, "ready_ms": readyAt, "dry_run": false]
@@ -81,6 +82,7 @@ public final class LiveRunLog: @unchecked Sendable {
         if case .type(let text) = step.command { fields["text_length"] = text.count }
         if case .wait = step.command { fields["woke_early"] = wokeEarly }
         if unreadable { fields["unreadable"] = true }
+        if systemPointer { fields["system_pointer"] = true }
         fields["patch_changed"] = outcome.changed
         fields["guard_ms"] = guardMs
         fields["posted_ms"] = posted?.first

@@ -360,6 +360,7 @@ struct StepContext {
     /// Accessibility could not say what is at the target of the latest command, or what has the keyboard. It runs all the same.
     private(set) var unreadable = false
     private(set) var menuTarget = false
+    private(set) var systemPointer = false
     private(set) var typingTarget: (pid: Int32?, field: ElementRef?)?
     private let quick = QuickGuard()
 
@@ -392,6 +393,7 @@ struct StepContext {
     func perform(_ step: Step, _ context: StepContext) async -> Outcome {
         (posted, beforeClick, evidence, unreadable, menuTarget) = (nil, nil, .none, false, false)
         typingTarget = nil
+        systemPointer = false
         do { return try await run(step, context) } catch let refusal as Refusal {
             return .refused(code: refusal.code, message: refusal.message, reason: refusal.reason, changed: refusal.changed)
         } catch let rejection as Rejection {
@@ -487,12 +489,19 @@ struct StepContext {
         }
         var destination = inspected.destination
         if context.alignMenuPointer, !holding, speechRevision == nil,
-           let recipient = destination, recipient.pid == context.front, recipient.pid == front,
-           fronts.first?.front?.id == recipient.window, target.pid == nil || target.pid == front {
+           let recipient = destination, recipient.pid == context.front {
+            let align: Bool
             switch step.command {
-            case .move, .click(_, _, .right): destination?.alignCursor = true
-            case .click(_, _, .left): destination?.alignCursor = menuTarget || step.name == "menu" || context.followingMenu
-            default: break
+            case .move, .click(_, _, .right): align = true
+            case .click(_, _, .left): align = menuTarget || step.name == "menu" || context.followingMenu
+            default: align = false
+            }
+            if align {
+                guard front == recipient.pid, fronts.first?.front?.id == recipient.window,
+                      target.pid == nil || target.pid == front, desktop.display() == frame.geometry.display else {
+                    throw Rejection.windowChanged
+                }
+                destination?.alignCursor = true
             }
         }
         try await inject(step.command, points, target: target, destination: destination,
@@ -887,6 +896,7 @@ struct StepContext {
 
     private func post(_ action: InputAction, run: Int, destination: PointerDestination? = nil) throws {
         try gate.post(action, run: run, sink: sink, revision: speechRevision, destination: destination)
+        systemPointer = destination?.alignCursor == true
         notePost()
         switch action {
         case .key, .text: break
