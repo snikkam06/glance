@@ -116,9 +116,8 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
 
     /// Never post a pointer through the HID tap, even when a target is missing.
     func delivery(for action: InputAction, destination: PointerDestination?) throws -> Delivery {
-        let events = try build(action)
         switch action {
-        case .key, .text: return .keyboard(events)
+        case .key, .text: return .keyboard(try build(action))
         default: break
         }
         guard let destination, destination.pid > 0, destination.pid != getpid(),
@@ -127,6 +126,17 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         guard let setLocation = Self.setWindowLocation, let number = CGEventField(rawValue: 51) else {
             throw Rejection.inputFailed
         }
+        // Warping updates the system position but sends no mouseMoved. Custom
+        // lists often track their active row from that event. Queue it ahead of
+        // the button pair, addressed to the very same window, in one gated post.
+        var events: [CGEvent] = []
+        if let point = Self.alignment(for: action, destination: destination) {
+            switch action {
+            case .click, .rightClick: events = try build(.move(point))
+            default: break
+            }
+        }
+        events += try build(action)
         let id = Int64(destination.window)
         for event in events {
             let local = CGPoint(x: event.location.x - destination.origin.x, y: event.location.y - destination.origin.y)

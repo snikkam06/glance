@@ -24,9 +24,21 @@ final class GlanceDeliveryTests: XCTestCase {
             return .success
         }, send: {
             XCTAssertEqual(NSEvent(cgEvent: $0)?.windowNumber, destination.window)
-            sequence.append($0.type == .leftMouseDown ? "down" : "up")
+            XCTAssertEqual($0.location, point)
+            XCTAssertEqual($0.getIntegerValueField(.eventSourceUserData), sink.marker)
+            sequence.append($0.type == .mouseMoved ? "move" : $0.type == .leftMouseDown ? "down" : "up")
         })
-        XCTAssertEqual(sequence, ["align", "down", "up"])
+        XCTAssertEqual(sequence, ["align", "move", "down", "up"])
+        func types(_ action: InputAction) throws -> [CGEventType] {
+            guard case .pointer(let pid, let events) = try sink.delivery(for: action, destination: destination)
+            else { XCTFail("Pointer used the keyboard path"); return [] }
+            XCTAssertEqual(pid, destination.pid)
+            return events.map(\.type)
+        }
+        XCTAssertEqual(try types(.rightClick(point)), [.mouseMoved, .rightMouseDown, .rightMouseUp])
+        XCTAssertEqual(try types(.move(point)), [.mouseMoved])
+        destination.alignCursor = false
+        XCTAssertEqual(try types(click), [.leftMouseDown, .leftMouseUp])
         for held in [true, false] {
             XCTAssertThrowsError(try EventSink.deliverPointer(events, align: point, busy: { held }, warp: { _ in
                 XCTAssertFalse(held)
