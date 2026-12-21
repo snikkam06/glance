@@ -179,6 +179,83 @@ import XCTest
         XCTAssertFalse(watch.blocks(item))
     }
 
+    func testTypingAloneDoesNotReplenishMenuAttemptsOrClearABlock() throws {
+        var watch = ProgressWatch()
+        let step = try Step(line: "menu 70 30 click")
+        let frame = makeFrame(id: 1, signature: calm)
+        func visit(_ frame: LiveFrame) throws -> ProgressWatch.Visit {
+            try XCTUnwrap(watch.visit(step, after: nil, pid: 42, windows: desktop.windows(), focus: nil, frame: frame))
+        }
+        let item = try visit(frame)
+        for query in ["one", "two"] {
+            XCTAssertFalse(watch.blocks(item))
+            watch.dispatched(step.command, visit: item, native: false)
+            watch.dispatched(.type(query), visit: nil, native: false)
+            watch.dispatched(.key(KeyChord("escape")!), visit: nil, native: false)
+        }
+        XCTAssertTrue(watch.blocks(item))
+        XCTAssertFalse(watch.stalled)
+        watch.dispatched(.type("three"), visit: nil, native: false)
+        let changed = try visit(makeFrame(id: 2, mark: CGRect(x: 5, y: 5, width: 80, height: 60), signature: calm))
+        XCTAssertFalse(watch.blocks(changed))
+        XCTAssertTrue(watch.blocks(item))
+        XCTAssertTrue(watch.stalled)
+    }
+
+    func testShortcutBudgetSurvivesTypedSearchesAndVaryingEscapePrefix() async {
+        await finish(start([["move 50 60", "key f7", "type one"], ["key escape"],
+                            ["key escape", "move 52 59", "key f7"], ["type two"],
+                            ["move 51 63", "key f7", "type three"], ["key escape", "move 53 60", "key f7", "key right"],
+                            ["done"]]) { n, body in
+            if n == 6 {
+                let input = body["input"] as? [[String: Any]]
+                XCTAssertTrue(input?.contains { ($0["content"] as? String)?.contains("switch routes") == true } == true)
+            }
+        })
+        XCTAssertEqual(sink.actions.filter { $0 == .key(KeyChord("f7")!) }.count, 3)
+        XCTAssertFalse(sink.actions.contains(.key(KeyChord("right")!)))
+        XCTAssertTrue(sink.actions.contains(.text("three")))
+    }
+
+    func testTypingRetainsARefusedActionOnlyInItsOriginalContext() {
+        let frame = makeFrame(id: 1, signature: calm)
+        func entry(_ command: LiveCommand, screen: [UInt8]) -> ProgressWatch.Entry {
+            .init(action: command, pid: 42, window: 1, focus: nil, image: screen, geometry: frame.geometry)
+        }
+        var watch = ProgressWatch()
+        let item = entry(.click(x: 10, y: 20, .left), screen: calm)
+        watch.sent(item)
+        watch.sent(item)
+        XCTAssertTrue(watch.repeats(item))
+        watch.sent(entry(.type("one"), screen: calm))
+        XCTAssertTrue(watch.repeats(item))
+        XCTAssertTrue(watch.stalled)
+        watch.sent(entry(.type("two"), screen: calm.map { $0 + 20 }))
+        XCTAssertFalse(watch.repeats(item))
+        XCTAssertFalse(watch.stalled)
+    }
+
+    func testStandaloneShortcutRequiresTheSameFocusAndExcludesEditingKeys() throws {
+        var watch = ProgressWatch()
+        let frame = makeFrame(id: 1, signature: calm)
+        func visit(_ key: String, focus: ElementRef?) throws -> ProgressWatch.Visit? {
+            watch.visit(try Step(line: "key " + key), after: nil, pid: 42, windows: desktop.windows(), focus: focus, frame: frame)
+        }
+        let field = known("", role: "AXTextField").element
+        for key in ["escape", "return", "tab", "down", "delete", "cmd+a", "cmd+v", "cmd+forwarddelete", "shift+b"] {
+            XCTAssertNil(try visit(key, focus: field))
+        }
+        let shortcut = try XCTUnwrap(visit("shift+f9", focus: field))
+        for _ in 0..<3 {
+            XCTAssertFalse(watch.blocks(shortcut))
+            watch.dispatched(.key(KeyChord("shift+f9")!), visit: shortcut, native: false)
+            watch.dispatched(.type("value"), visit: nil, native: false)
+        }
+        let otherField = try XCTUnwrap(visit("shift+f9", focus: known("", role: "AXTextField").element))
+        XCTAssertFalse(watch.blocks(otherField))
+        XCTAssertTrue(watch.blocks(shortcut))
+    }
+
     func testColorChangeWithoutBrightnessSignalAndPopupAcrossLeftEdge() throws {
         let before = makeFrame(id: 1, signature: calm)
         let transition = try XCTUnwrap(MenuTransition(step: try Step(line: "menu 180 60 hover"), native: false,

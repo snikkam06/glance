@@ -167,10 +167,15 @@ struct ProgressWatch {
         var menu = false
         var colors: Colors?
 
-        func matches(_ other: Entry) -> Bool {
+        func sameContext(as other: Entry) -> Bool {
             guard pid == other.pid, window == other.window, focus == other.focus,
                   geometry == other.geometry, !SceneClock.differs(image, other.image) else { return false }
             if let colors, let prior = other.colors, !colors.matches(prior) { return false }
+            return true
+        }
+
+        func matches(_ other: Entry) -> Bool {
+            guard sameContext(as: other) else { return false }
             if action == other.action { return true }
             // Minor re-aiming on the same menu row must not restart the retry
             // budget. Keep exact comparisons for other work such as drawing.
@@ -236,6 +241,14 @@ struct ProgressWatch {
     private var denied: [Visit] = []
     private var navigationStalled = false
 
+    /// Standalone shortcuts can open a menu or search panel too. Leave field
+    /// editing, traversal, dismissal and confirmation out of this budget.
+    private static func isShortcut(_ command: LiveCommand) -> Bool {
+        guard case .key(let chord) = command, !LiveKeys.keepsFocus(chord),
+              !["escape", "tab", "return", "numpadenter"].contains(chord.key) else { return false }
+        return !chord.modifiers.contains(.cmd) || !LiveKeys.edits(command)
+    }
+
     func visit(_ step: Step, after previous: LiveCommand?, pid: Int32?, windows: [WindowStamp],
                focus: ElementRef?, frame: LiveFrame) -> Visit? {
         guard let pid, let window = windows.first(where: { !$0.isOwn && $0.pid == pid && $0.layer == 0 }),
@@ -248,12 +261,13 @@ struct ProgressWatch {
             commands = [step.command]
         case .move: commands = [step.command]
         case .key:
-            guard let previous, case .move = previous else { return nil }
-            commands = [previous, step.command]
+            if let previous, case .move = previous { commands = [previous, step.command] }
+            else if Self.isShortcut(step.command) { commands = [step.command] }
+            else { return nil }
         default: return nil
         }
         return Visit(route: Route(commands: commands, pid: pid, geometry: frame.geometry, screen: frame.signature),
-                     window: window.id, focus: commands.count > 1 ? focus : nil, menu: menu, colors: Colors(frame))
+                     window: window.id, focus: step.command.usesKeyboard ? focus : nil, menu: menu, colors: Colors(frame))
     }
 
     mutating func blocks(_ visit: Visit) -> Bool {
@@ -261,20 +275,22 @@ struct ProgressWatch {
             navigationStalled = true
             return true
         }
-        let limit = visit.route.commands.count == 1 ? 2 : 3
+        let limit = visit.route.commands.last?.usesKeyboard == true ? 3 : 2
         guard visits.filter({ $0.matches(visit) }).count >= limit else { return false }
         denied = Array((denied + [visit]).suffix(4))
         return true
     }
 
     mutating func dispatched(_ command: LiveCommand, visit: Visit?, native: Bool) {
+        // Typing into a panel proves nothing about whether the app accepted
+        // the text. A different screen or focus already distinguishes visits.
         switch command {
-        case .type, .scroll, .drag, .hold:
+        case .scroll, .drag, .hold:
             visits.removeAll()
             denied.removeAll()
         default: break
         }
-        guard let visit, visit.menu || native || visit.route.commands.count > 1 ||
+        guard let visit, visit.menu || native || command.usesKeyboard ||
             visits.contains(where: { $0.matches(visit) }) else { return }
         visits = Array((visits + [visit]).suffix(12))
     }
@@ -283,16 +299,22 @@ struct ProgressWatch {
     /// to open the same menu. Advise a different route without treating a
     /// similar screen as proof that an edit failed or should be repeated.
     mutating func recurringRoute(_ batch: [LiveCommand], pid: Int32?, frame: LiveFrame) -> Bool {
-        guard let pid, frame.signature.count == Signature.columns * Signature.rows,
-              batch.allSatisfy({ command in
-                  switch command {
-                  case .move, .key, .click: return true
-                  default: return false
-                  }
-              }) else { routes.removeAll(); return false }
-        let route = Route(commands: batch, pid: pid, geometry: frame.geometry, screen: frame.signature)
-        let repeated = batch.contains(where: \.isPointer) && routes.filter { $0.resembles(route) }.count >= 2
-        if repeated { routes.removeAll() }
+        guard let pid, frame.signature.count == Signature.columns * Signature.rows else { routes.removeAll(); return false }
+        // Compare how the control was opened, even when the reply first
+        // dismissed an old panel or continued with a different query.
+        var commands: [LiveCommand] = []
+        opening: for command in batch {
+            switch command {
+            case .key(let chord) where commands.isEmpty && chord.description == "escape": continue
+            case .move, .click, .key: commands.append(command)
+            case .type: break opening
+            default: routes.removeAll(); return false
+            }
+        }
+        guard commands.contains(where: { $0.isPointer || Self.isShortcut($0) }) else { return false }
+        let route = Route(commands: commands, pid: pid, geometry: frame.geometry, screen: frame.signature)
+        let repeated = routes.filter { $0.resembles(route) }.count >= 2
+        if repeated { routes.removeAll { $0.resembles(route) } }
         routes.append(route)
         routes = Array(routes.suffix(10))
         return repeated
@@ -317,7 +339,12 @@ struct ProgressWatch {
         return false
     }
     mutating func sent(_ entry: Entry) {
-        if let refused, !refused.matches(entry) { self.refused = nil; strikes = 0 }
+        if let refused, !refused.matches(entry) {
+            switch entry.action {
+            case .type where refused.sameContext(as: entry): break
+            default: self.refused = nil; strikes = 0
+            }
+        }
         entries = Array((entries + [entry]).suffix(12))
         labelFailures = 0
     }
