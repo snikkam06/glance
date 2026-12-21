@@ -62,7 +62,10 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                 }
                 switch batch.delivery {
                 case .keyboard(let events):
-                    for event in events { event.post(tap: .cghidEventTap) }
+                    guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+                    try Self.deliverKeyboard(events, held: CGEventSource.flagsState(.hidSystemState)) {
+                        $0.post(tap: .cghidEventTap)
+                    }
                 case .pointer(let pid, let events):
                     try Self.deliverPointer(events, align: alignment, busy: {
                         IsSecureEventInputEnabled() || [CGMouseButton.left, .right, .center].contains {
@@ -72,6 +75,19 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Do not release the user's held modifier or accidentally form a different shortcut.
+    /// A matching hold (e.g. the Command talk key during early navigation) needs just the key pair.
+    /// All checks precede the first post, so cancellation cannot strand a pressed modifier.
+    static func deliverKeyboard(_ events: [CGEvent], held: CGEventFlags, send: (CGEvent) -> Void) throws {
+        let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl]
+        let pressed = held.intersection(modifiers)
+        if !pressed.isEmpty {
+            guard let key = events.first(where: { $0.type == .keyDown }),
+                  key.flags.intersection(modifiers) == pressed else { throw Rejection.inputFailed }
+        }
+        for event in events where pressed.isEmpty || event.type != .flagsChanged { send(event) }
     }
 
     static func alignment(for action: InputAction, destination: PointerDestination?) -> CGPoint? {
@@ -158,23 +174,6 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
             event.flags = []
             return event
         }
-        func keys(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) throws -> [CGEvent] {
-            try [true, false].map { down in
-                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else {
-                    throw Rejection.inputFailed
-                }
-                event.flags = flags
-                if let text {
-                    let units = Array(text.utf16)
-                    guard !units.isEmpty, units.count <= 20, text.count <= 8,
-                          !text.unicodeScalars.contains(where: {
-                              CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
-                          }) else { throw Rejection.invalid }
-                    event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                }
-                return event
-            }
-        }
 
         let events: [CGEvent]
         switch action {
@@ -194,22 +193,66 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
             event.location = point
             event.flags = []
             events = [event]
-        case .key(let chord):
-            guard !SafetyPolicy.isBlocked(chord), let code = Self.codes[chord.key] else { throw Rejection.blockedKey }
-            var flags: CGEventFlags = []
-            if chord.modifiers.contains(.cmd) { flags.insert(.maskCommand) }
-            if chord.modifiers.contains(.shift) { flags.insert(.maskShift) }
-            if chord.modifiers.contains(.opt) { flags.insert(.maskAlternate) }
-            if chord.modifiers.contains(.ctrl) { flags.insert(.maskControl) }
-            // As a real keyboard sends them: plus is shift+equal, the keypad marks its keys, and the function
-            // row and forward delete carry the fn flag.
-            if chord.key == "plus" { flags.insert(.maskShift) }
-            if chord.key.hasPrefix("numpad") { flags.insert(.maskNumericPad) }
-            if chord.key == "forwarddelete" || Self.functionKeys.contains(chord.key) { flags.insert(.maskSecondaryFn) }
-            events = try keys(code, flags: flags)
-        case .text(let text): events = try keys(0, text: text)
+        case .key(let chord): events = try Self.shortcut(chord)
+        case .text(let text): events = try Self.characters(text)
         }
         for event in events { event.setIntegerValueField(.eventSourceUserData, value: marker) }
+        return events
+    }
+
+    private static func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = []) throws -> CGEvent {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else {
+            throw Rejection.inputFailed
+        }
+        event.flags = flags
+        return event
+    }
+
+    private static func characters(_ text: String) throws -> [CGEvent] {
+        guard !text.isEmpty, text.count <= 8, text.utf16.count <= 20,
+              !text.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+              }) else { throw Rejection.invalid }
+        // Some controls consume just the first character of a Unicode event. Keep the
+        // checked batch intact, but give each grapheme its own key-down and key-up.
+        return try text.flatMap { character in
+            let units = Array(character.utf16)
+            return try [true, false].map { down in
+                let event = try key(0, down: down)
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                return event
+            }
+        }
+    }
+
+    private static let modifierKeys: [(name: KeyChord.Modifier, code: Int, flags: CGEventFlags)] = [
+        (.cmd, kVK_Command, [.maskCommand, .init(rawValue: UInt64(NX_DEVICELCMDKEYMASK))]),
+        (.shift, kVK_Shift, [.maskShift, .init(rawValue: UInt64(NX_DEVICELSHIFTKEYMASK))]),
+        (.opt, kVK_Option, [.maskAlternate, .init(rawValue: UInt64(NX_DEVICELALTKEYMASK))]),
+        (.ctrl, kVK_Control, [.maskControl, .init(rawValue: UInt64(NX_DEVICELCTLKEYMASK))]),
+    ]
+
+    private static func shortcut(_ chord: KeyChord) throws -> [CGEvent] {
+        guard !SafetyPolicy.isBlocked(chord), let code = codes[chord.key] else { throw Rejection.blockedKey }
+        var requested = chord.modifiers
+        if chord.key == "plus" { requested.insert(.shift) }
+        // Modifier key codes generate flagsChanged events. Some apps track these
+        // transitions separately from the flags attached to the ordinary key.
+        let modifiers = modifierKeys.filter { requested.contains($0.name) }
+        var events: [CGEvent] = [], flags: CGEventFlags = []
+        for modifier in modifiers {
+            flags.formUnion(modifier.flags)
+            events.append(try key(CGKeyCode(modifier.code), down: true, flags: flags))
+        }
+        var keyFlags = flags
+        if chord.key.hasPrefix("numpad") { keyFlags.insert(.maskNumericPad) }
+        if chord.key == "forwarddelete" || functionKeys.contains(chord.key) { keyFlags.insert(.maskSecondaryFn) }
+        events.append(try key(code, down: true, flags: keyFlags))
+        events.append(try key(code, down: false, flags: keyFlags))
+        for modifier in modifiers.reversed() {
+            flags.subtract(modifier.flags)
+            events.append(try key(CGKeyCode(modifier.code), down: false, flags: flags))
+        }
         return events
     }
 

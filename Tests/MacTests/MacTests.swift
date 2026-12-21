@@ -32,41 +32,82 @@ final class MacTests: XCTestCase {
         XCTAssertTrue(drag.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == sink.marker })
     }
 
-    func testKeyPairsAndUTF16PayloadWithoutPosting() throws {
+    func testShortcutsPressAndReleaseTheirModifiersWithoutPosting() throws {
         let sink = EventSink()
-        let chord = try XCTUnwrap(KeyChord("cmd+a"))
-        let keys = try sink.build(.key(chord))
-        XCTAssertEqual(keys.map(\.type), [.keyDown, .keyUp])
-        XCTAssertTrue(keys.allSatisfy { $0.flags.contains(.maskCommand) })
-        XCTAssertThrowsError(try sink.build(.key(XCTUnwrap(KeyChord("cmd+shift+q")))))
-        XCTAssertThrowsError(try sink.build(.key(XCTUnwrap(KeyChord("ctrl+cmd+q")))))
-        for text in ["cmd+t", "cmd+n", "cmd+r", "cmd+tab", "cmd+space", "cmd+return", "shift+return", "cmd+shift+t", "ctrl+tab"] {
-            let built = try sink.build(.key(XCTUnwrap(KeyChord(text))))
-            XCTAssertEqual(built.map(\.type), [.keyDown, .keyUp], text)
+        for text in ["cmd+shift+q", "opt+cmd+shift+q", "ctrl+cmd+q"] {
+            XCTAssertThrowsError(try sink.build(.key(XCTUnwrap(KeyChord(text))))) {
+                XCTAssertEqual($0 as? Rejection, .blockedKey)
+            }
         }
-        let shiftReturn = try sink.build(.key(XCTUnwrap(KeyChord("shift+return"))))
-        XCTAssertTrue(shiftReturn.allSatisfy { $0.flags.contains(.maskShift) && !$0.flags.contains(.maskCommand) })
-        XCTAssertThrowsError(try sink.build(.text("bad\ntext")))
-        XCTAssertThrowsError(try sink.build(.text("123456789")))
-        let text = "a\u{1F603}z"
-        let event = try XCTUnwrap(sink.build(.text(text)).first)
-        var output = [UniChar](repeating: 0, count: 20)
-        var count = 0
-        event.keyboardGetUnicodeString(maxStringLength: 20, actualStringLength: &count, unicodeString: &output)
-        XCTAssertEqual(String(decoding: output.prefix(count), as: UTF16.self), text)
+        for text in ["cmd+a", "cmd+t", "cmd+n", "cmd+r", "cmd+tab", "cmd+space", "cmd+return", "shift+return",
+                     "cmd+shift+t", "ctrl+tab", "ctrl+opt+cmd+shift+b", "shift+f7", "cmd++", "shift+plus"] {
+            let chord = try XCTUnwrap(KeyChord(text))
+            let events = try sink.build(.key(chord))
+            let depth = chord.modifiers.union(chord.key == "plus" ? [.shift] : []).count
+            let transitions = Array(repeating: CGEventType.flagsChanged, count: depth)
+            XCTAssertEqual(events.map(\.type), transitions + [.keyDown, .keyUp] + transitions, text)
+            XCTAssertTrue(events.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == sink.marker })
+            XCTAssertEqual(events.last?.flags, [], text)
+        }
+        let events = try sink.build(.key(XCTUnwrap(KeyChord("shift+cmd+f5"))))
+        let codes = [kVK_Command, kVK_Shift, kVK_F5, kVK_F5, kVK_Shift, kVK_Command]
+        XCTAssertEqual(events.map { $0.getIntegerValueField(.keyboardEventKeycode) }, codes.map(Int64.init))
+        let cmd: CGEventFlags = [.maskCommand, .init(rawValue: 0x8)]
+        let both = cmd.union([.maskShift, .init(rawValue: 0x2)])
+        let payload = both.union(.maskSecondaryFn)
+        XCTAssertEqual(events.map(\.flags), [cmd, both, payload, payload, cmd, []])
+    }
+
+    func testPhysicalModifierCannotChangeShortcutOrBeReleasedByGlance() throws {
+        let sink = EventSink()
+        let shortcut = try sink.build(.key(XCTUnwrap(KeyChord("cmd+t"))))
+        var sent: [CGEventType] = []
+        try EventSink.deliverKeyboard(shortcut, held: rightCommand) { sent.append($0.type) }
+        XCTAssertEqual(sent, [.keyDown, .keyUp])
+        sent.removeAll()
+        try EventSink.deliverKeyboard(shortcut, held: .maskAlphaShift) { sent.append($0.type) }
+        XCTAssertEqual(sent, [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+        for events in [shortcut, try sink.build(.text("abc"))] {
+            XCTAssertThrowsError(try EventSink.deliverKeyboard(events, held: .maskShift) { _ in XCTFail() })
+        }
+    }
+
+    func testEachGraphemeGetsOneTaggedUTF16PairWithoutPosting() throws {
+        let sink = EventSink()
+        for invalid in ["", "bad\ntext", "bad\ttext", "abc\u{7}", "123456789", "a" + String(repeating: "\u{301}", count: 20)] {
+            XCTAssertThrowsError(try sink.build(.text(invalid)))
+        }
+        for text in ["sample 8", "a\u{1F603}e\u{301}z"] {
+            let events = try sink.build(.text(text))
+            XCTAssertEqual(events.map(\.type), text.flatMap { _ in [CGEventType.keyDown, .keyUp] })
+            for (event, character) in zip(events, text.flatMap({ [$0, $0] })) {
+                XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), sink.marker)
+                XCTAssertEqual(event.flags, [])
+                var output = [UniChar](repeating: 0, count: 20), count = 0
+                event.keyboardGetUnicodeString(maxStringLength: 20, actualStringLength: &count, unicodeString: &output)
+                XCTAssertEqual(Array(output.prefix(count)), Array(character.utf16))
+            }
+        }
     }
 
     func testNewKeysPostTheirVirtualKeyAndTheFlagsAKeyboardSets() throws {
         let sink = EventSink()
-        func built(_ text: String) throws -> [CGEvent] { try sink.build(.key(XCTUnwrap(KeyChord(text)))) }
+        func built(_ text: String) throws -> [CGEvent] {
+            try sink.build(.key(XCTUnwrap(KeyChord(text)))).filter { $0.type != .flagsChanged }
+        }
         for name in KeyChord.namedKeys.sorted() {
             XCTAssertEqual(try built(name).map(\.type), [.keyDown, .keyUp], "every named key can be pressed: \(name)")
         }
+        let cmd: CGEventFlags = [.maskCommand, .init(rawValue: 0x8)]
+        let ctrl: CGEventFlags = [.maskControl, .init(rawValue: 0x1)]
+        let shift: CGEventFlags = [.maskShift, .init(rawValue: 0x2)]
+        let opt: CGEventFlags = [.maskAlternate, .init(rawValue: 0x20)]
         let expected: [(String, Int, CGEventFlags)] = [
-            ("cmd+,", kVK_ANSI_Comma, .maskCommand), ("cmd+-", kVK_ANSI_Minus, .maskCommand),
-            ("cmd++", kVK_ANSI_Equal, [.maskCommand, .maskShift]), ("ctrl+`", kVK_ANSI_Grave, .maskControl),
-            ("\\", kVK_ANSI_Backslash, []), ("quote", kVK_ANSI_Quote, []), ("cmd+]", kVK_ANSI_RightBracket, .maskCommand),
-            ("f2", kVK_F2, .maskSecondaryFn), ("shift+f5", kVK_F5, [.maskShift, .maskSecondaryFn]), ("f12", kVK_F12, .maskSecondaryFn),
+            ("cmd+,", kVK_ANSI_Comma, cmd), ("cmd+-", kVK_ANSI_Minus, cmd),
+            ("cmd++", kVK_ANSI_Equal, [cmd, shift]), ("ctrl+`", kVK_ANSI_Grave, ctrl),
+            ("opt+tab", kVK_Tab, opt), ("shift+return", kVK_Return, shift),
+            ("\\", kVK_ANSI_Backslash, []), ("quote", kVK_ANSI_Quote, []), ("cmd+]", kVK_ANSI_RightBracket, cmd),
+            ("f2", kVK_F2, .maskSecondaryFn), ("shift+f5", kVK_F5, [shift, .maskSecondaryFn]), ("f12", kVK_F12, .maskSecondaryFn),
             ("forwarddelete", kVK_ForwardDelete, .maskSecondaryFn), ("numpad1", kVK_ANSI_Keypad1, .maskNumericPad),
             ("numpad8", kVK_ANSI_Keypad8, .maskNumericPad), ("numpadenter", kVK_ANSI_KeypadEnter, .maskNumericPad),
             ("numpaddecimal", kVK_ANSI_KeypadDecimal, .maskNumericPad),
