@@ -2,7 +2,10 @@ import Foundation
 import Providers
 
 public struct LiveOptions: Sendable {
+    enum PromptVariant: Int, Sendable { case original = 1, current = 2, recovery = 3 }
+    var promptVariant: PromptVariant = .current
     public var liveMode = false
+    public var adaptiveReasoning = false
     public var provider: ModelProvider = .openAI
     public var model = "gpt-6.1-terra"
     public var effort = "low"
@@ -87,12 +90,22 @@ enum LiveAPI {
         }
         var body: [String: Any] = ["model": options.model, "stream": true, "store": false, "instructions": LivePrompt.instructions,
                                    "input": memory + history + [words, screen].compactMap { $0 }, "reasoning": ["effort": options.effort]]
-        if options.liveMode { body["instructions"] = LivePrompt.liveInstructions }
+        if options.liveMode {
+            switch options.promptVariant {
+            case .original: body["instructions"] = LivePrompt.baselineLive
+            case .recovery: body["instructions"] = LivePrompt.recoveryLive
+            case .current: body["instructions"] = LivePrompt.liveInstructions
+            }
+        }
+        applyTier(options, to: &body)
+        return body
+    }
+
+    static func applyTier(_ options: LiveOptions, to body: inout [String: Any]) {
         // Check Model has already found out whether this host takes the tier for this model.
         if !TierMemory.isUnsupported(TierMemory.key(host: URL(string: options.baseURL)?.host, model: options.model, tier: options.tier)) {
             body["service_tier"] = options.tier
         }
-        return body
     }
 
     static func request(options: LiveOptions, key: String, body: [String: Any]) throws -> URLRequest {

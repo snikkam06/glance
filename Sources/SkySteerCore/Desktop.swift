@@ -70,9 +70,22 @@ public protocol InputSink: AnyObject, Sendable {
     func perform(_ action: InputAction) throws
 }
 
+/// A snapshot of the checked window, in global Quartz points.
+package struct PointerDestination: Equatable, Sendable {
+    package let pid: Int32
+    package let window: Int
+    package let origin: CGPoint
+
+    package init(pid: Int32, window: Int, origin: CGPoint) {
+        self.pid = pid
+        self.window = window
+        self.origin = origin
+    }
+}
+
 /// A device may construct its event pair before entering the critical section.
 package protocol PreparedInputSink: InputSink {
-    func prepare(_ action: InputAction) throws -> @Sendable () throws -> Void
+    func prepare(_ action: InputAction, destination: PointerDestination?) throws -> @Sendable () throws -> Void
     /// Throws unless the takeover monitor is listening, for actions that post no events of their own.
     func checkListening() throws
 }

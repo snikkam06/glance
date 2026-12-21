@@ -16,6 +16,7 @@ import SkySteerCore
     private var options: LiveOptions {
         var value = LiveOptions()
         value.liveMode = ProcessInfo.processInfo.environment["OVC_BENCH_LIVE"] == "1"
+        value.adaptiveReasoning = ProcessInfo.processInfo.environment["OVC_BENCH_ADAPTIVE"] == "1"
         return value
     }
 

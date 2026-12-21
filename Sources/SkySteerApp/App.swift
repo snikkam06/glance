@@ -8,7 +8,7 @@ enum SkySteerMain {
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        if !Set(CommandLine.arguments).isDisjoint(with: ["--check-plan-socket", "--check-plan-steering", "--benchmark-plan"]) {
+        if !Set(CommandLine.arguments).isDisjoint(with: ["--check-plan-socket", "--check-plan-steering", "--benchmark-plan", "--benchmark-prompts", "--benchmark-challenges"]) {
             Task {
                 print(await SpeedProbe.checkSocket())
                 exit(0)
@@ -37,8 +37,8 @@ enum SkySteerMain {
     var hud: HUDPanelController?
     private var windows: [String: NSWindow] = [:]
     private var items: [Item: NSMenuItem] = [:]
-    private let activate: () -> Void
-    private let makeWindow: (NSViewController) -> NSWindow
+    private let activate: @MainActor () -> Void
+    private let makeWindow: @MainActor (NSViewController) -> NSWindow
     private let openRecordings: () -> Void
 
     private enum Item: CaseIterable {
@@ -48,8 +48,8 @@ enum SkySteerMain {
     let history: TraceModel
 
     init(model: AppModel, history: TraceModel? = nil,
-         activate: @escaping () -> Void = { NSApp.activate(ignoringOtherApps: true) },
-         makeWindow: @escaping (NSViewController) -> NSWindow = { NSWindow(contentViewController: $0) },
+         activate: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) },
+         makeWindow: @escaping @MainActor (NSViewController) -> NSWindow = { NSWindow(contentViewController: $0) },
          openRecordings: (() -> Void)? = nil) {
         self.model = model
         self.history = history ?? TraceModel()
@@ -64,7 +64,7 @@ enum SkySteerMain {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = VikiCloudView.menuBarImage()
+        item.button?.image = VisiAvatar.menuBarImage()
         item.menu = makeMenu()
         statusItem = item
         hud = HUDPanelController(model: model, connect: { [weak self] in self?.showConnect() })
@@ -106,23 +106,24 @@ enum SkySteerMain {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
-        func add(_ id: Item, _ title: String, _ key: String = "", _ action: Selector) {
+        func add(_ id: Item, _ symbol: String, _ title: String, _ key: String = "", _ action: Selector) {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             entry.target = self
             items[id] = entry
             menu.addItem(entry)
         }
-        add(.type, "Type a Task", "t", #selector(typeTask))
-        add(.talk, "Talk", "", #selector(talk))
-        add(.stop, "Stop", ".", #selector(stop))
-        add(.resume, "Continue", "", #selector(resume))
+        add(.type, "keyboard", "Type a Task", "t", #selector(typeTask))
+        add(.talk, "mic", "Talk", "", #selector(talk))
+        add(.stop, "stop", "Stop", ".", #selector(stop))
+        add(.resume, "play", "Continue", "", #selector(resume))
         menu.addItem(.separator())
-        add(.history, "Task History…", "", #selector(showHistory))
-        add(.record, "Record Sessions for Review", "", #selector(toggleRecording))
-        add(.recordings, "Show Recordings in Finder", "", #selector(showRecordings))
-        add(.settings, "Settings…", ",", #selector(settings))
+        add(.history, "clock.arrow.circlepath", "Task History…", "", #selector(showHistory))
+        add(.record, "record.circle", "Record Sessions for Review", "", #selector(toggleRecording))
+        add(.recordings, "folder", "Show Recordings in Finder", "", #selector(showRecordings))
+        add(.settings, "gearshape", "Settings…", ",", #selector(settings))
         menu.addItem(.separator())
-        add(.quit, "Quit Open Voice Cursor", "q", #selector(quit))
+        add(.quit, "power", "Quit Glance", "q", #selector(quit))
         return menu
     }
 
@@ -207,12 +208,10 @@ enum SkySteerMain {
         let window = makeWindow(host)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable]
-        if id == "connect" {
-            // As tall as its content, with one surface from edge to edge. The view has its own title.
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.backgroundColor = NSColor(Theme.background)
-        } else { window.styleMask.insert(.resizable) }
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.backgroundColor = NSColor(Theme.background)
+        if id == "history" { window.styleMask.insert(.resizable) }
         window.isReleasedWhenClosed = false
         window.identifier = NSUserInterfaceItemIdentifier(id)
         window.delegate = self

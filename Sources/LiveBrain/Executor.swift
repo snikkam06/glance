@@ -32,6 +32,7 @@ public final class LiveGate: @unchecked Sendable {
     /// of them, until their task ends. Nil when there is nothing a takeover could interrupt.
     private var accepted: Int?
     private var releaseDrag: (@Sendable () throws -> Void)?
+    private var dragDestination: PointerDestination?
 
     public init() {}
 
@@ -166,6 +167,7 @@ public final class LiveGate: @unchecked Sendable {
     private func endDrag() {
         let release = releaseDrag
         releaseDrag = nil
+        dragDestination = nil
         try? release?()
     }
 
@@ -182,7 +184,8 @@ public final class LiveGate: @unchecked Sendable {
         try post(action, run: run, sink: sink, revision: nil)
     }
 
-    func post(_ action: InputAction, run: Int, sink: any InputSink, revision: Int?) throws {
+    func post(_ action: InputAction, run: Int, sink: any InputSink, revision: Int?,
+              destination: PointerDestination? = nil) throws {
         if revision != nil {
             switch action {
             case .scroll: break
@@ -190,8 +193,19 @@ public final class LiveGate: @unchecked Sendable {
             default: throw Rejection.invalid
             }
         }
+        // Drag tracking belongs to the window that received mouse-down, including
+        // when the pointer crosses a window boundary or cancellation drains mouse-up.
+        let recipient: PointerDestination?
+        switch action {
+        case .dragMove, .dragUp:
+            recipient = try lock.withLock {
+                guard permits(run, revision), releaseDrag != nil else { throw Rejection.superseded }
+                return dragDestination
+            }
+        default: recipient = destination
+        }
         func prepared(_ input: InputAction) throws -> @Sendable () throws -> Void {
-            if let device = sink as? any PreparedInputSink { return try device.prepare(input) }
+            if let device = sink as? any PreparedInputSink { return try device.prepare(input, destination: recipient) }
             return { try sink.perform(input) }
         }
         let send = try prepared(action)
@@ -206,8 +220,8 @@ public final class LiveGate: @unchecked Sendable {
             case .dragMove, .dragUp: guard releaseDrag != nil else { throw Rejection.superseded }
             default: guard releaseDrag == nil else { throw Rejection.inputFailed }
             }
-            if case .dragUp = action { releaseDrag = nil }
             try send()
+            dragDestination = release == nil ? nil : recipient
             releaseDrag = release
         }
     }
@@ -228,7 +242,7 @@ public final class LiveGate: @unchecked Sendable {
     func bundleID(pid: Int32) -> String?
     func windows() -> [WindowStamp]
     var secureInput: Bool { get }
-    /// One of Open Voice Cursor's own windows has the keyboard, also while another app stays active.
+    /// One of Glance's own windows has the keyboard, also while another app stays active.
     var ownsKeyboard: Bool { get }
     /// Text of this very field, to check what was typed. Nil when it cannot be read, is long, or is a password.
     func text(of field: ElementRef) -> String?
@@ -250,13 +264,19 @@ public extension LiveDesktop {
     func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws { throw Rejection.unknownTarget }
 }
 
-/// Open Voice Cursor's status capsule. Pictures leave it out, so the model plans clicks on whatever lies below it; when
+/// Glance's status capsule. Pictures leave it out, so the model plans clicks on whatever lies below it; when
 /// one of them lands under it, the capsule moves out of the way instead of the click being refused.
 @MainActor public protocol LiveCapsule: AnyObject {
     /// Its window number while it is on screen and may move.
     var windowID: Int? { get }
     /// Moves to the other end of the screen: from the top to the bottom, or back.
     func moveAside()
+    /// Presentation only, after the input gate has committed the action.
+    func pointerPosted(_ action: InputAction)
+}
+
+public extension LiveCapsule {
+    func pointerPosted(_ action: InputAction) {}
 }
 
 public enum Outcome: Equatable, Sendable {
@@ -328,6 +348,7 @@ struct StepContext {
     var checkUser: () throws -> Void = {}
     var speechRevision: Int?
     var didPost: () -> Void = {}
+    var onTypingField: (ElementRef, StepContext) -> Void = { _, _ in }
     var onGuard: (Double) -> Void = { _ in }
     /// Real input the latest command sent, also when it was refused halfway.
     private(set) var posted: (first: Double, count: Int)?
@@ -442,7 +463,11 @@ struct StepContext {
            let field = desktop.text(of: element) {
             typed = .typed(text, in: element, before: Self.occurrences(of: text, in: field))
         }
-        try await inject(step.command, points, target: target, seen: expected(context).frame, run: context.run)
+        if case .type = step.command, target.isTextInput, let field = target.element, target.isPassword != true {
+            onTypingField(field, context)
+        }
+        try await inject(step.command, points, target: target, destination: inspected.destination,
+                         seen: expected(context).frame, run: context.run)
         if case .wait = step.command {} else { earlyWakes = 0 }
         if let typed { evidence = typed }
         noteKeyboard(step.command, context, sentTo: target.element, at: started, latest: latest, windows: windows, front: front)
@@ -646,7 +671,7 @@ struct StepContext {
     private func guardPoint(_ step: Step, _ context: StepContext) throws -> Double {
         let started = nowMs()
         let now = desktop.windows()
-        // The picture leaves out Open Voice Cursor's own windows, so the model saw what was below them.
+        // The picture leaves out Glance's own windows, so the model saw what was below them.
         let seen = context.windows.filter { !$0.isOwn }
         var worst = 0.0
         for (x, y) in step.coordinates {
@@ -673,7 +698,7 @@ struct StepContext {
                               reason: .windowChanged)
             case .ownWindow:
                 onGuard(nowMs() - started)
-                throw Refusal(code: "own_window", message: "Open Voice Cursor's own window is at the target", reason: .ownWindow)
+                throw Refusal(code: "own_window", message: "Glance's own window is at the target", reason: .ownWindow)
             }
         }
         onGuard(nowMs() - started)
@@ -686,13 +711,19 @@ struct StepContext {
         var fronts: [WindowList.Hit] = []
         /// The app the command acts on: the owner of what is under the point, or the app with the keyboard.
         var app: Int32?
+
+        var destination: PointerDestination? {
+            guard let app, let hit = fronts.first else { return nil }
+            guard let window = hit.front?.pid == app ? hit.front : hit.top, window.pid == app else { return nil }
+            return PointerDestination(pid: app, window: window.id, origin: window.bounds.origin)
+        }
     }
 
     /// A normal window in front owns the click. Under a higher layer, which may be a panel or only a
     /// click-through overlay, Accessibility says what is really there.
     private static func app(at hit: WindowList.Hit, target: LiveTarget) -> Int32? {
         if let front = hit.front, front.layer == 0 { return front.pid }
-        return target.pid ?? hit.top?.pid ?? hit.front?.pid
+        return target.pid ?? hit.front?.pid ?? hit.top?.pid
     }
 
     private static func refuse(_ code: String, _ message: String, _ reason: Rejection) -> Refusal {
@@ -709,7 +740,7 @@ struct StepContext {
             let windows = desktop.windows()
             for point in points {
                 let window = WindowList.top(at: point, in: windows)
-                if window?.isOwn == true { throw Self.refuse("own_window", "Open Voice Cursor's own window is at the target", .ownWindow) }
+                if window?.isOwn == true { throw Self.refuse("own_window", "Glance's own window is at the target", .ownWindow) }
                 if LiveHardLines.isBlocked(bundleID: window.flatMap { desktop.bundleID(pid: $0.pid) }) {
                     throw Self.refuse("blocked_app", "this app is off limits", .blockedApp)
                 }
@@ -719,14 +750,14 @@ struct StepContext {
             let after = desktop.windows()
             let fronts = points.map { WindowList.hit(at: $0, in: after) }
             if fronts.contains(where: { $0.front?.isOwn == true || $0.top?.isOwn == true }) {
-                throw Self.refuse("own_window", "Open Voice Cursor's own window is at the target", .ownWindow)
+                throw Self.refuse("own_window", "Glance's own window is at the target", .ownWindow)
             }
             // A blocked app's floating panel counts too, also when Accessibility cannot read it.
             if fronts.contains(where: { $0.front.map { LiveHardLines.isBlocked(bundleID: desktop.bundleID(pid: $0.pid)) } == true }) {
                 throw Self.refuse("blocked_app", "this app is off limits", .blockedApp)
             }
             for target in targets {
-                if target.pid == own { throw Self.refuse("own_window", "Open Voice Cursor's own window is at the target", .ownWindow) }
+                if target.pid == own { throw Self.refuse("own_window", "Glance's own window is at the target", .ownWindow) }
                 if let pid = target.pid, LiveHardLines.isBlocked(bundleID: desktop.bundleID(pid: pid)) {
                     throw Self.refuse("blocked_app", "this app is off limits", .blockedApp)
                 }
@@ -735,7 +766,6 @@ struct StepContext {
                 }
             }
             unreadable = !targets.allSatisfy(\.isKnown)
-            if case .scroll = step.command { return Inspection(fronts: fronts) }
             return Inspection(targets: targets, fronts: fronts, app: Self.app(at: fronts[0], target: targets[0]))
         case .type, .key:
             if case .key(let chord) = step.command, LiveHardLines.isBlocked(chord) {
@@ -749,7 +779,7 @@ struct StepContext {
                 throw Self.refuse("password", "password entry is active; the user must do this", .secureField)
             }
             if focus.pid == own || front?.pid == own || desktop.ownsKeyboard {
-                throw Self.refuse("own_window", "Open Voice Cursor has the keyboard; type into the target app", .ownWindow)
+                throw Self.refuse("own_window", "Glance has the keyboard; type into the target app", .ownWindow)
             }
             guard let front else { throw Self.refuse("unknown_target", "no app has the keyboard", .unknownTarget) }
             if let pid = focus.pid, pid != front.pid {
@@ -767,7 +797,8 @@ struct StepContext {
         }
     }
 
-    private func inject(_ command: LiveCommand, _ points: [CGPoint], target: LiveTarget, seen: LiveFrame, run: Int) async throws {
+    private func inject(_ command: LiveCommand, _ points: [CGPoint], target: LiveTarget,
+                        destination: PointerDestination?, seen: LiveFrame, run: Int) async throws {
         switch command {
         case .wait(let ms): try await wait(ms, seen: seen)
         case .openApp(let name):
@@ -781,29 +812,29 @@ struct StepContext {
             guard gate.isCurrent(run) else { throw Rejection.superseded }
         case .click(_, _, let kind):
             switch kind {
-            case .left: try post(.click(points[0], count: 1), run: run)
-            case .right: try post(.rightClick(points[0]), run: run)
+            case .left: try post(.click(points[0], count: 1), run: run, destination: destination)
+            case .right: try post(.rightClick(points[0]), run: run, destination: destination)
             case .double:
-                try post(.click(points[0], count: 1), run: run)
-                try post(.click(points[0], count: 2), run: run)
+                try post(.click(points[0], count: 1), run: run, destination: destination)
+                try post(.click(points[0], count: 2), run: run, destination: destination)
             }
         case .drag:
             var last = points[0]
-            try post(.dragDown(last), run: run)
+            try post(.dragDown(last), run: run, destination: destination)
             defer { gate.release(run: run) } // never leave the button held, even when stopped
             try await slide(from: last, to: points[1], run: run) { last = $0 }
             try post(.dragUp(last), run: run)
         case .hold:
-            try post(.dragDown(points[0]), run: run)
+            try post(.dragDown(points[0]), run: run, destination: destination)
             heldAt = points[0]
         case .move:
-            guard gate.isHolding else { return try post(.move(points[0]), run: run) }
+            guard gate.isHolding else { return try post(.move(points[0]), run: run, destination: destination) }
             try await slide(from: heldAt, to: points[0], run: run) { heldAt = $0 }
         case .release:
             try await slide(from: heldAt, to: points[0], run: run) { heldAt = $0 }
             try post(.dragUp(points[0]), run: run)
         case .scroll(_, _, let direction, let amount):
-            try post(.scroll(points[0], lines: direction == .down ? amount : -amount), run: run)
+            try post(.scroll(points[0], lines: direction == .down ? amount : -amount), run: run, destination: destination)
         case .key(let chord): try post(.key(chord), run: run)
         case .type(let text): try await type(text, target: target, run: run)
         case .listApps, .inspect, .askUser, .note, .rewriteNotes, .answer, .done, .finish, .cancelCurrentTask: break // the brain's own
@@ -825,9 +856,13 @@ struct StepContext {
         }
     }
 
-    private func post(_ action: InputAction, run: Int) throws {
-        try gate.post(action, run: run, sink: sink, revision: speechRevision)
+    private func post(_ action: InputAction, run: Int, destination: PointerDestination? = nil) throws {
+        try gate.post(action, run: run, sink: sink, revision: speechRevision, destination: destination)
         notePost()
+        switch action {
+        case .key, .text: break
+        default: desktop.capsule?.pointerPosted(action)
+        }
     }
 
     private func notePost() {
@@ -883,7 +918,7 @@ struct StepContext {
                     throw Refusal(code: "front_app", message: "another app came to the front while typing", reason: .focusChanged)
                 }
                 if desktop.ownsKeyboard {
-                    throw Refusal(code: "own_window", message: "Open Voice Cursor has the keyboard; type into the target app", reason: .ownWindow)
+                    throw Refusal(code: "own_window", message: "Glance has the keyboard; type into the target app", reason: .ownWindow)
                 }
                 if desktop.secureInput {
                     throw Refusal(code: "password", message: "password entry is active; the user must do this", reason: .secureField)
@@ -953,7 +988,7 @@ struct StepContext {
         NSWorkspace.shared.frontmostApplication.map { ($0.processIdentifier, $0.bundleIdentifier) }
     }
     public func bundleID(pid: Int32) -> String? { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
-    /// Every window in its real front-to-back order, so Open Voice Cursor's own windows block a click only where they are
+    /// Every window in its real front-to-back order, so Glance's own windows block a click only where they are
     /// in front. Click-through ones, such as tooltips, never receive a click and are left out.
     public func windows() -> [WindowStamp] {
         let clickThrough = (NSApp?.windows ?? []).filter(\.ignoresMouseEvents).map(\.windowNumber)

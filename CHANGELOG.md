@@ -6,17 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Renamed the app to Glance. The bundle identifier and Keychain service stay the same.
+
 ### Added
 
+- [Adaptive reasoning](docs/live-mode.md#adaptive-reasoning) for ChatGPT sessions. Simple actions keep the selected effort. For complex tasks the model can plan, retain a brief, review the result and request targeted fixes. Long tasks can run a text-only strategy check alongside execution without scheduled review pauses. Uncertain results get a fresh check, and the capsule keeps the reason and Continue visible if work cannot proceed. Live Performance counts planning and review turns. Task History shows the reasoning phase and compares outgoing and returned speeds.
 - [Live Mode](docs/live-mode.md) for ChatGPT accounts. It watches the display locally, checks when controls are ready, steers read-only previews and pauses repeated actions that make no progress. Live Performance shows task timings, model turns and locally resolved actions.
 
 ### Fixed
 
+- The agent pointer stays visible for quick shortcuts and holds the last pointer target for at least half a second on completion. It faces inward at screen edges, and finishing one task no longer hides the next task’s pointer.
 - ChatGPT subscription tasks keep a persistent WebSocket and reuse the previous response. Incomplete replies and optional voice previews stay separate from new commands. A temporary connection failure can recover during the same task.
 - Screen waits react to changes during loading and combine animation frames locally. A linked request can reuse the identical screenshot after waiting. Three missed pointer targets without progress or five unchanged wait-only turns pause the task with Continue available.
 - Quick spoken and typed corrections keep the original request, the current task’s visual context and a record of actions already sent. A follow-up after completion can refer to the previous request even after a long edit. Stop clears that context.
 
 ### Changed
+
+- Floating controls follow the colors of Visi’s face. Hands-free mode hides routine captions and keeps a microphone indicator, questions and recovery actions visible. The reported service tier remains in Settings.
+
+- Unconfirmed actions show a muted single line under Visi. Hover to see details and Continue.
+- The floating [Visi](https://github.com/joshkim456/visi) face toggles hands-free listening during Execute and opens typing when voice is unavailable. The app bundles the Visi WebGL renderer locally. Hover for controls or right-click for pinning, 11 expressions and 15 gestures. During Execute, Visi follows action targets and the pointer, varies its gestures and keeps its face visible through long tasks. Optional expression cues ride in ordinary OpenAI task replies. Reduce Motion keeps each expression still.
 
 - Local voice navigation recognizes “open up” and can open Canva on the web, Google Docs, Google Sheets, Discord, Figma and Notion. Follow-up work uses the existing task context.
 - The app is now called Open Voice Cursor and the repository is `voice-cursor/open-voice-cursor`. It was developed as SkySteer; the bundle ID, executable name, Swift modules and the `~/Library/Logs/SkySteer` folder keep the old name, so existing permissions, saved keys and logs carry over.

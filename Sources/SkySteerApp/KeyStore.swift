@@ -36,7 +36,7 @@ extension CredentialStore {
         var item = query
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        item[kSecAttrLabel as String] = "Open Voice Cursor " + account
+        item[kSecAttrLabel as String] = "Glance " + account
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 

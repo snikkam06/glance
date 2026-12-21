@@ -9,8 +9,9 @@ import SkySteerCore
     private let calm = Array(repeating: UInt8(100), count: Signature.columns * Signature.rows)
     private let point = CGPoint(x: 85, y: 55)
 
-    private func start(_ replies: [[String]], live: Bool = true) -> LiveBrain {
+    private func start(_ replies: [[String]], live: Bool = true, adaptive: Bool = false) -> LiveBrain {
         var config = LiveOptions()
+        config.adaptiveReasoning = adaptive
         config.liveMode = live
         config.maxTurns = 6
         let calls = calls
@@ -43,6 +44,58 @@ import SkySteerCore
         XCTAssertNil(LiveCondition("type click_label Label"))
     }
 
+    func testLiveRequestGroupsBrowserAndFieldChecksWithInput() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        let request = LiveRequest(options: options, history: [], frame: makeFrame(id: 1), chain: nil)
+        let data = try request.message(chain: nil, lane: nil)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let prompt = try XCTUnwrap(body["instructions"] as? String)
+        XCTAssertTrue(prompt.contains("open_app Safari, await_browser, key cmd+l, await_field"))
+        XCTAssertTrue(prompt.contains("await_text LABEL"))
+        XCTAssertTrue(prompt.contains("click_label Details"))
+
+        desktop.front = (42, "com.apple.Safari")
+        await finish(start([["open_app Safari", "await_browser", "key cmd+l", "await_field", "type test", "key return"], ["done"]]))
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(sink.actions, [.key(KeyChord("cmd+l")!), .text("test"), .key(KeyChord("return")!)])
+        XCTAssertEqual(metrics.localActions, 2)
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testFieldAfterInputRequiresAnotherCaptureCheck() async {
+        final class Frozen: LiveFrameSource {
+            let latest: LiveFrame? = makeFrame(id: 1)
+            let checkedAt = nowMs()
+        }
+        let frames = Frozen()
+        let match = await LiveBrain.resolve(.field, frames: frames, desktop: desktop, expectedPID: 42,
+                                            geometry: frames.latest!.geometry, earliest: frames.checkedAt,
+                                            valid: { true }, timeout: 100)
+        guard case .unavailable = match else { return XCTFail("A single capture must not authorize typing") }
+    }
+
+    func testStableScreenBeforeInputDoesNotShortenPostInputQuietTime() async {
+        let frame = makeFrame(id: 1, signature: calm)
+        desktop.matches = [point]
+        let input = nowMs()
+        desktop.onRecognition = { XCTAssertGreaterThanOrEqual(nowMs() - input, 35) }
+        let match = await LiveBrain.resolve(.text("Open"), frames: FakeFrames(frame), desktop: desktop, expectedPID: 42,
+                                            geometry: frame.geometry, earliest: input, valid: { true })
+        guard case .ready = match else { return XCTFail("The confirmed label should be observed") }
+    }
+
+    func testCorrectionDuringRecognitionDropsMatch() async {
+        let gate = LiveGate(), ticket = gate.ticket
+        desktop.onRecognition = { gate.advance() }
+        desktop.matches = [point]
+        let frame = makeFrame(id: 1, signature: calm)
+        let match = await LiveBrain.resolve(.click("Open"), frames: FakeFrames(frame), desktop: desktop, expectedPID: 42,
+                                            geometry: frame.geometry, earliest: nil, valid: { gate.isCurrent(ticket) })
+        guard case .unavailable = match else { return XCTFail("Stale match survived correction") }
+        XCTAssertFalse(gate.isCurrent(ticket))
+    }
+
     func testLocalClickRequiresOneVisibleAndAccessibleTarget() async {
         desktop.matches = [point]
         await finish(start([["click_label Open"]]))
@@ -50,6 +103,16 @@ import SkySteerCore
         XCTAssertEqual(metrics.localActions, 1)
         XCTAssertEqual(metrics.requests, 2)
         XCTAssertNotNil(metrics.duration)
+    }
+
+    func testAdaptiveMetricsAndReadOnlyConditions() async {
+        desktop.matches = [point]
+        await finish(start([["plan_task"], ["task_brief Check the value"], ["review_task"],
+                            ["click_label Open", "key return"], ["answer Checked"]], adaptive: true))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(metrics.planningTurns, 1)
+        XCTAssertEqual(metrics.reviewTurns, 2)
+        XCTAssertEqual(metrics.requestedEffort, "high")
     }
 
     func testDisabledModeDoesNotRunConditionOrItsDependents() async {

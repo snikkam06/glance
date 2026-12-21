@@ -18,8 +18,14 @@ struct HUDState: Equatable {
         case answered
     }
 
+    /// Commands can be accepted within a single display frame. Keep their visual
+    /// identity through the post and screen-settle events, up to the next request.
+    enum Action: Equatable { case typing, working }
+    private(set) var action: Action?
     private(set) var phase: Phase = .ready
     private(set) var detail: String?
+    /// Only routine progress can fold away. Keep refusals and recovery text readable.
+    private(set) var routineDetail = false
     /// Where the answer in `detail` points, in global display points. Only while `phase` is `answered`.
     private(set) var anchor: CGPoint?
     /// Highest run seen. Events from older runs are late and ignored.
@@ -45,7 +51,7 @@ struct HUDState: Equatable {
         case .failed: return "Failed"
         case .done: return "Done"
         case .noAction: return "No Action Taken"
-        case .unverified: return "Sent · Not Verified"
+        case .unverified: return "Paused · Result unclear"
         case .asking: return "Question for You"
         case .answered: return "Answer"
         }
@@ -62,7 +68,7 @@ struct HUDState: Equatable {
     }
 
     mutating func apply(_ event: LabEvent) {
-        if event.run < run { return }
+        if event.kind == .avatar || event.run < run { return }
         if event.run > run {
             run = event.run
         } else if phase == .paused {
@@ -70,22 +76,27 @@ struct HUDState: Equatable {
             return
         }
         switch event.kind {
+        case .avatar: return
         case .speechStarted:
             set(.listening)
         case .instruction:
-            set(.planning, event.note.map { "“\($0)”" })
+            set(.planning, event.note.map { "“\($0)”" }, routine: true)
         case .speechEnded, .transcriptFinal, .preparing, .request, .firstDelta:
-            set(.planning, phase == .planning ? detail : nil)
+            set(.planning, phase == .planning ? detail : nil, routine: routineDetail)
         case .command:
-            set(.checking, event.verb.map { "Checking \($0) against the live screen" })
+            set(.checking, event.verb.map { "Checking \($0) against the live screen" }, routine: true)
+            action = event.verb == "type" ? .typing : .working
         case .rejected:
             guard let reason = event.reason else { return set(.planning) }
             if reason.isPause { return set(.paused, reason.userText) }
             set(reason.isStale ? .blocked : .planning, reason.userText)
         case .posted:
-            set(.planning, event.verb.map { "Sent \($0). Looking again" })
+            set(.planning, event.verb.map { "Sent \($0). Looking again" }, routine: true)
+            action = event.verb == "type" ? .typing : .working
         case .waitStarted:
-            set(.planning, "Waiting for the screen to settle")
+            let previous = action
+            set(.planning, "Waiting for the screen to settle", routine: true)
+            action = previous ?? .working
         case .waitEnded:
             set(.planning)
         case .stopped:
@@ -147,7 +158,9 @@ struct HUDState: Equatable {
         set(.failed, text)
     }
 
-    private mutating func set(_ phase: Phase, _ detail: String? = nil) {
+    private mutating func set(_ phase: Phase, _ detail: String? = nil, routine: Bool = false) {
+        routineDetail = routine && detail != nil
+        action = nil
         self.phase = phase
         self.detail = detail
         anchor = nil
@@ -165,15 +178,15 @@ extension Rejection {
         case .streamStalled: return "The screen feed stalled."
         case .displayChanged: return "The display layout changed."
         case .outOfBounds: return "The target was off screen."
-        case .ownWindow: return "An Open Voice Cursor window covers the target. Move or close it, then try again."
+        case .ownWindow: return "A Glance window covers the target. Move or close it, then try again."
         case .secureField: return "Password fields are off limits."
         case .blockedApp: return "This app is off limits."
         case .blockedKey: return "That shortcut is off limits."
-        case .invalid: return "The model sent a command Open Voice Cursor could not read."
+        case .invalid: return "The model sent a command Glance could not read."
         case .superseded: return "A newer task replaced this one."
         case .inputFailed: return "macOS did not accept the input."
         case .partialInput: return "Only part of the text was typed."
-        case .unknownTarget: return "Open Voice Cursor could not identify the target."
+        case .unknownTarget: return "Glance could not identify the target."
         case .unavailable: return "This part is not available yet."
         case .modelFailed: return "The model request failed."
         case .maxTurns: return "Used every turn without finishing."
@@ -181,8 +194,8 @@ extension Rejection {
         case .timeout: return "Timed out."
         case .cancelled: return "Cancelled."
         case .typing: return "Waiting while you type."
-        case .speechLost: return "Open Voice Cursor could not make out what you said. Say it again."
-        case .noInstruction: return "Open Voice Cursor has no complete instruction, so nothing was done. Say or type it again."
+        case .speechLost: return "Glance could not make out what you said. Say it again."
+        case .noInstruction: return "Glance has no complete instruction, so nothing was done. Say or type it again."
         case .cancelledByUser: return "You asked to stop. Steps already done are kept."
         case .stuck: return "The model could not go on."
         case .takeoverEscape: return "You pressed Esc."
@@ -190,7 +203,7 @@ extension Rejection {
         case .takeoverClick: return "You clicked the mouse."
         case .takeoverDrag: return "You dragged the mouse."
         case .takeoverScroll: return "You scrolled."
-        case .listeningLost: return "Open Voice Cursor has not seen your mouse or keyboard. Move the mouse or press a key, then send the task again. If that fails, choose End Session, then Start Now."
+        case .listeningLost: return "Glance has not seen your mouse or keyboard. Move the mouse or press a key, then send the task again. If that fails, choose End Session, then Start Now."
         }
     }
 }

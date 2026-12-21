@@ -1,4 +1,4 @@
-# Open Voice Cursor fork
+# Glance (Open Voice Cursor fork)
 
 ## North Star
 
@@ -8,7 +8,7 @@ Every step toward parity must **keep voice transcription on this Mac** and **use
 
 Prioritize gaps users can observe. Compare equivalent tasks for time to first action, completion time, accuracy and recovery from interruptions. Clearly distinguish measured results from unverified parity goals.
 
-This Codex workspace may still be named **Freefall**. It contains [snikkam06/open-voice-cursor](https://github.com/snikkam06/open-voice-cursor). The integration branch is `codex/chatgpt-local-voice`. Version 0.1.6 at `4b6e9ba` introduced Live Mode. Internal SkySteer names remain in the Swift package.
+This Codex workspace may still be named **Freefall**. It contains [snikkam06/glance](https://github.com/snikkam06/glance). The integration branch is `main`. Version 0.1.6 at `4b6e9ba` introduced Live Mode. Internal SkySteer names remain in the Swift package.
 
 Check `git status -sb` and the current branch before editing. Base parallel work on the fork’s integration branch unless directed otherwise. Use separate worktrees for concurrent changes, preserve other agents’ edits and coordinate installs so only one build replaces the shared app.
 
@@ -37,7 +37,7 @@ set -eu
 unset OPENAI_API_KEY SKYSTEER_LIVE_OPENAI SKYSTEER_LIVE_SMOKE CODESIGN_IDENTITY
 test -n "$(git config --local --get voicecursor.signingIdentity)"
 Scripts/package.sh --skip-cli --out "$PWD/dist/try"
-app="$PWD/dist/try/Open Voice Cursor.app"
+app="$PWD/dist/try/Glance.app"
 codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "B7SSWCXP73" and identifier "io.github.snikkam06.openvoicecursor"' "$app"
 codesign -dvv "$app" 2>&1 | grep -E '^(Authority|Identifier|TeamIdentifier)='
 ```
@@ -46,7 +46,7 @@ Confirm the leaf authority is Developer ID Application. Packaging replaces the s
 
 ## When changing code
 
-Open Voice Cursor keeps a single native macOS app built around `LiveBrain`, OpenAI Responses and local Chat Completions tasks, and Apple on-device speech recognition. There is no CLI or offline demo product; `Scripts/package.sh` keeps `--skip-cli` compatibility.
+Glance keeps a single native macOS app built around `LiveBrain`, OpenAI Responses and local Chat Completions tasks, and Apple on-device speech recognition. There is no CLI or offline demo product; `Scripts/package.sh` keeps `--skip-cli` compatibility.
 
 - `Sources/SkySteerApp` owns setup, the menu bar, the start and end of Execute, the capsule, and task history UI.
 - `Sources/LiveBrain` owns OpenAI Responses requests (WebSocket with HTTPS fallback), local OpenAI-compatible Chat Completions requests and vision check, connection warm-up, action-line parser, action ledger, screen and target checks, and input gate. Inspect the assembled request and streamed output when changing model behavior.

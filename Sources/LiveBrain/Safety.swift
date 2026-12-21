@@ -72,13 +72,16 @@ public struct WindowStamp: Equatable, Sendable {
 }
 
 public enum WindowList {
-    /// Front to back, every layer, including Open Voice Cursor's own windows so a click on them can be refused.
+    /// Front to back, every layer, including Glance's own windows so a click on them can be refused.
     public static func snapshot() -> [WindowStamp] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
                 as? [[String: Any]] else { return [] }
         // The pointer is itself a window above everything else and never receives a click.
         let pointer = Int(CGWindowLevelForKey(.cursorWindow))
-        return parse(list, ownPID: getpid(), allLayers: true).filter { $0.layer < pointer }
+        // Keep Finder's icon window as a pointer recipient on bare desktop, but
+        // never route to the wallpaper behind it.
+        let icons = Int(CGWindowLevelForKey(.desktopIconWindow))
+        return parse(list, ownPID: getpid(), allLayers: true).filter { $0.layer < pointer && $0.layer >= icons }
     }
 
     static func parse(_ list: [[String: Any]], ownPID: Int32, allLayers: Bool = false) -> [WindowStamp] {
@@ -94,12 +97,12 @@ public enum WindowList {
         }
     }
 
-    /// Drops Open Voice Cursor's own click-through windows and keeps the order of everything else.
+    /// Drops Glance's own click-through windows and keeps the order of everything else.
     static func clickable(_ windows: [WindowStamp], clickThrough: Set<Int>) -> [WindowStamp] {
         windows.filter { !($0.isOwn && clickThrough.contains($0.id)) }
     }
 
-    /// The topmost normal (layer 0) window under the point, or Open Voice Cursor's own window if one is in front.
+    /// The topmost normal (layer 0) window under the point, or Glance's own window if one is in front.
     public static func top(at point: CGPoint, in windows: [WindowStamp]) -> WindowStamp? {
         windows.first { $0.bounds.contains(point) && ($0.layer == 0 || $0.isOwn) }
     }
@@ -310,6 +313,20 @@ public enum LiveAccessibility {
 
     public static func focusedElement() -> ElementRef? {
         AXIsProcessTrusted() ? element(system, kAXFocusedUIElementAttribute).map(ref) : nil
+    }
+
+    /// Read just the geometry of an already checked field off the input path.
+    static func fieldCenter(_ field: ElementRef) -> CGPoint? {
+        guard CFGetTypeID(field.object as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
+        let element = field.object as! AXUIElement
+        guard let position = value(element, kAXPositionAttribute), let size = value(element, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent),
+              extent.width > 0, extent.height > 0 else { return nil }
+        let center = CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
+        return center.x.isFinite && center.y.isFinite ? center : nil
     }
 
     /// Text of one field, whichever field has the keyboard by now. Never of a password field.

@@ -9,12 +9,14 @@ import SwiftUI
 struct ConnectView: View {
     private enum Step { case access, openAI }
 
+    @StateObject private var colors = VisiColors()
     @ObservedObject var model: AppModel
     let start: () -> Void
     /// What the user has opened or folded by hand, until the step itself moves on.
     @State private var unfolded: [Step: Bool] = [:]
     /// Other was chosen, so the model field shows even while it still holds an offered model.
     @State private var typingModel = false
+    @State private var preview: VisiState.Preview?
     @FocusState private var keyFocused: Bool
     @FocusState private var localFieldFocused: Bool
 
@@ -22,20 +24,24 @@ struct ConnectView: View {
         VStack(spacing: 0) {
             header
             ScrollView {
-                VStack(spacing: Theme.large) {
+                VStack(spacing: 0) {
                     accessCard
+                    Divider()
                     openAICard
+                    Divider()
                     PreferencesCard(model: model)
                 }
                 .padding(.horizontal, Theme.edge)
-                .padding(.bottom, Theme.wide)
+                .padding(.bottom, Theme.small)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 480)
             .fixedSize(horizontal: false, vertical: true)
             footer
         }
         .frame(width: 460)
         .background(Theme.background)
+        .modifier(VisiTheme(colors: colors))
         .foregroundStyle(Theme.text)
         .onChange(of: model.hasRequiredAccess) { unfolded = [:] }
         .onChange(of: model.vision == .passed) { unfolded[.openAI] = nil }
@@ -46,16 +52,34 @@ struct ConnectView: View {
     }
 
     private var header: some View {
-        HStack(spacing: Theme.large) {
-            VikiCloudView(mood: .resting, size: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Open Voice Cursor").font(Theme.title).accessibilityAddTraits(.isHeader)
-                Text("Say it. Open Voice Cursor does it on your Mac.").font(Theme.body).foregroundStyle(Theme.textSecondary)
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Glance").font(Theme.title).tracking(-0.4).accessibilityAddTraits(.isHeader)
+                Text(setupStatus).font(Theme.body).foregroundStyle(Theme.textSecondary)
             }
-            Spacer(minLength: 0)
+            Spacer()
+            VisiAvatar(activity: model.vision == .checking || model.starting ? .thinking : .resting,
+                       size: 72, preview: preview)
+                .shadow(color: .black.opacity(0.16), radius: 6, y: 5)
+                .contentShape(Rectangle())
+                .contextMenu { VisiPreviewMenu(preview: $preview) }
+                .help("Right-click to preview Visi expressions and gestures")
+                .accessibilityLabel("Preview Visi")
+                .expireVisiPreview($preview)
         }
         .padding(.horizontal, Theme.edge)
-        .padding(.bottom, Theme.wide)
+        .padding(.top, 5)
+        .padding(.bottom, 6)
+        .background(WaveBackdrop())
+    }
+
+    private var setupStatus: String {
+        if model.hasLive { return "Execute is on. Press Esc to pause." }
+        if model.starting { return "Starting Execute…" }
+        if !model.hasRequiredAccess { return "Choose what the app can access." }
+        if model.vision == .checking { return "Checking your model…" }
+        if model.vision != .passed { return model.draft.connected ? "Check your model to finish setup." : "Connect a model to control your Mac." }
+        return model.supportsVoice ? "Ready for spoken and typed tasks." : "Ready for typed tasks."
     }
 
     // MARK: Steps
@@ -73,9 +97,13 @@ struct ConnectView: View {
         Button { unfolded[step] = !isOpen(step) } label: {
             HStack(spacing: Theme.medium) {
                 StepMark(state: mark)
-                Text(title).font(Theme.heading)
-                Spacer()
-                if !isOpen(step), let summary { Text(summary).font(Theme.body).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                Text(title).font(Theme.heading).fixedSize()
+                Spacer(minLength: 0)
+                if !isOpen(step), let summary {
+                    Text(summary).font(Theme.body)
+                        .foregroundStyle(step == .openAI && model.speedMismatch ? Theme.warning : Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.middle).help(summary)
+                }
                 Image(systemName: isOpen(step) ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.textMuted)
             }
@@ -88,15 +116,14 @@ struct ConnectView: View {
     }
 
     private var accessCard: some View {
-        Card {
+        SettingsSection {
             stepHeader(.access, "Allow Mac Access", model.hasRequiredAccess ? .done : .next(1),
                        summary: model.hasRequiredAccess ? "Allowed" : nil)
             // The microphone is optional, so the step is done without it, but it stays in view until it is allowed.
             let shown = isOpen(.access) ? Permission.allCases
                 : model.hasRequiredAccess && model.permissions[.microphone] != true ? [.microphone] : []
             ForEach(shown) { permission in
-                Divider().overlay(Theme.border)
-                row(permission)
+                row(permission).padding(.leading, 1).padding(.top, 4)
             }
         }
     }
@@ -110,53 +137,56 @@ struct ConnectView: View {
     }
 
     private var openAICard: some View {
-        Card {
+        SettingsSection {
             stepHeader(.openAI, "Connect a Model", model.vision == .passed ? .done : model.hasRequiredAccess ? .next(2) : .later(2),
                        summary: model.vision == .passed ? modelSummary : nil)
             if isOpen(.openAI) {
                 Divider().overlay(Theme.border)
                 VStack(alignment: .leading, spacing: Theme.medium) {
                     HStack(spacing: Theme.medium) {
-                        Text("Provider").font(Theme.body).foregroundStyle(Theme.textSecondary).fixedSize()
+                        fieldLabel("Provider")
                         Picker("Provider", selection: $model.draft.provider) {
                             ForEach(ProviderChoice.allCases) { Text($0.title).tag($0) }
                         }
                         .disabled(model.accountBusy)
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(maxWidth: 210, alignment: .leading)
+                        .frame(maxWidth: 187, alignment: .leading)
                         Spacer(minLength: 0)
+                        if model.draft.provider == .openAI {
+                            Picker("Billing", selection: Binding(get: { model.draft.plan }, set: model.usePlan)) {
+                                Text("ChatGPT").tag(true)
+                                Text("API key").tag(false)
+                            }
+                            .labelsHidden().pickerStyle(.segmented).frame(width: 148).disabled(model.accountBusy)
+                        }
                     }
-                    .padding(.leading, Theme.small)
-                    if model.draft.provider == .openAI {
-                        openAIFields
-                    } else {
-                        localFields
-                    }
+                    if model.draft.provider == .openAI { openAIFields } else { localFields }
                 }
             }
         }
     }
 
+    private func fieldLabel(_ label: String) -> some View {
+        Text(label).font(Theme.body).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+    }
+
     @ViewBuilder
     private var openAIFields: some View {
         HStack(spacing: Theme.medium) {
-            Picker("Billing", selection: Binding(get: { model.draft.plan }, set: model.usePlan)) {
-                Text("ChatGPT").tag(true)
-                Text("API key").tag(false)
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 155).disabled(model.accountBusy)
             if model.draft.plan {
                 if model.draft.connected {
-                    Button("Sign out") { model.disconnectPlan() }
+                    Label("ChatGPT connected", systemImage: "checkmark.circle").font(Theme.label)
+                    Button("Sign out") { model.disconnectPlan() }.buttonStyle(PillButtonStyle())
                     Spacer()
                 } else {
                     Button(model.accountBusy ? "Connecting…" : "Continue with ChatGPT") {
                         Task { await model.connectPlan() }
-                    }.disabled(model.accountBusy)
+                    }.buttonStyle(PillButtonStyle(kind: .primary, wide: true)).disabled(model.accountBusy)
                 }
             } else {
                 SecureField("API key", text: $model.draft.key,
-                            prompt: Text(usesEnvironmentKey ? "Using \(ProviderDraft.environmentName)" : "API key, saved in your Keychain once checked")
+                            prompt: Text(usesEnvironmentKey ? "Using \(ProviderDraft.environmentName)" : "API key · saved in Keychain after checking")
                                 .foregroundStyle(Theme.textMuted))
                     .textFieldStyle(.plain)
                     .focused($keyFocused)
@@ -172,14 +202,15 @@ struct ConnectView: View {
         HStack(spacing: Theme.medium) {
             if model.draft.plan {
                 if model.draft.connected {
+                    fieldLabel("Model")
                     Picker("Model", selection: $model.draft.model) {
                         ForEach(model.catalog, id: \.slug) { Text($0.display_name).tag($0.slug) }
-                    }
+                    }.labelsHidden()
                 } else {
                     Text("Uses your ChatGPT allowance. Audio stays on this Mac.").font(Theme.caption)
                 }
             } else {
-                Text("Model").font(Theme.body).foregroundStyle(Theme.textSecondary)
+                fieldLabel("Model")
                 Picker("Model", selection: modelChoice) {
                     ForEach(OpenAIModel.offered) { Text($0.name).tag($0.id) }
                     Divider()
@@ -196,39 +227,37 @@ struct ConnectView: View {
             }
         }
         .frame(minHeight: 24)
-        .padding(.leading, Theme.small)
         HStack(spacing: Theme.medium) {
-            Text("Speed").font(Theme.body).foregroundStyle(Theme.textSecondary)
+            fieldLabel("Speed")
             Picker("Requested speed", selection: $model.draft.speed) {
                 ForEach(ServiceSpeed.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .labelsHidden().pickerStyle(.segmented).disabled(!model.canChangeEffort)
-        }.padding(.leading, Theme.small)
+        }
         HStack {
-            Image(systemName: "bolt.fill").foregroundStyle(model.speedMismatch ? Color.orange : Theme.textSecondary)
+            Image(systemName: "bolt.fill").foregroundStyle(model.speedMismatch ? Theme.warning : Theme.textSecondary)
             Text(model.reportedSpeed.map { "Last response · " + $0 } ?? "Awaiting a response")
                 .font(Theme.caption)
             Spacer()
             Text("Higher speeds may use more credits.").font(Theme.caption).foregroundStyle(Theme.textSecondary)
-        }.padding(.leading, Theme.small)
+        }
         if model.draft.speed == .ultrafast && !ServiceSpeed.ultraModels.contains(model.draft.model) {
             Text("Ultrafast is listed for GPT-6.2 Sol or Astra, GPT-6.1 Sol and GPT-6 Astra. Other models may fall back or fail.")
-                .font(Theme.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                .font(Theme.caption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: Theme.medium) {
-            Text("Effort").font(Theme.body).foregroundStyle(Theme.textSecondary).fixedSize()
+            fieldLabel("Effort")
             // Only what this model's OpenAI page lists, so a task never sends one it rejects.
             Picker("Reasoning effort", selection: $model.draft.effort) {
-                ForEach(model.draft.efforts, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(model.draft.efforts, id: \.self) { Text($0.rawValue == "xhigh" ? "Extra high" : $0.rawValue.capitalized).tag($0) }
             }
             .pickerStyle(.segmented)
+            .controlSize(.small)
             .labelsHidden()
-            .frame(maxWidth: CGFloat(model.draft.efforts.count) * 64, alignment: .leading)
             .disabled(!model.canChangeEffort)
             .help("Reasoning effort for tasks. Higher is slower and more careful. Changing it ends a session.")
             Spacer(minLength: 0)
         }
-        .padding(.leading, Theme.small)
     }
 
     @ViewBuilder
@@ -242,22 +271,19 @@ struct ConnectView: View {
             Spacer(minLength: 0)
             if model.vision != .passed { checkButton }
         }
-        .padding(.leading, Theme.small)
         if case .failed(let problem) = model.vision {
             Label(problem, systemImage: "exclamationmark.triangle.fill")
                 .font(Theme.body).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: Theme.medium) {
-            Text("Model").font(Theme.body).foregroundStyle(Theme.textSecondary).fixedSize()
+            fieldLabel("Model")
             TextField("Model", text: $model.draft.localModel, prompt: Text("Model name on your local server").foregroundStyle(Theme.textMuted))
                 .textFieldStyle(.plain)
                 .focused($localFieldFocused)
                 .modifier(FieldFrame(isFocused: localFieldFocused))
         }
-        .padding(.leading, Theme.small)
-        Text("Experimental. Typing only; voice is off with a local model.")
+        Text("Experimental. Local models support typed tasks only.")
             .font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            .padding(.leading, Theme.small)
     }
 
     private var modelSummary: String {
@@ -286,7 +312,7 @@ struct ConnectView: View {
     }
 
     /// Return checks the model. While Mac access is still to be allowed the button is not the one that stands out: macOS may
-    /// reopen Open Voice Cursor, which loses a key that has not been checked.
+    /// reopen Glance, which loses a key that has not been checked.
     private var checkButton: some View {
         Button(model.vision == .checking ? "Checking…" : "Check Model") { Task { await model.verifyModel() } }
             .buttonStyle(PillButtonStyle(kind: model.hasRequiredAccess ? .primary : .secondary))
@@ -362,6 +388,8 @@ private struct PerformanceSummary: View {
                     metric("Task time", (metrics.started.map { Int(nowMs() - $0) } ?? metrics.duration)
                         .map { String(format: "%.1f s", Double($0) / 1000) } ?? "—")
                     metric("Model turns / voice previews", "\(metrics.requests) / \(metrics.previews)")
+                    metric("Requested effort · latest turn", metrics.requestedEffort?.capitalized ?? "—")
+                    metric("Planning / review turns", "\(metrics.planningTurns) / \(metrics.reviewTurns)")
                     metric("Locally resolved actions", "\(metrics.localActions)")
                     metric("Model turns avoided · estimate", "\(metrics.estimatedSavings)")
                     metric("Repeated actions held back", "\(metrics.repeats)")
@@ -383,9 +411,10 @@ struct PreferencesCard: View {
     @State var choosing = false
     @AppStorage("incrementalVoice") private var incrementalVoice = true
     @AppStorage("liveMode") private var liveMode = true
+    @AppStorage("adaptiveReasoning") private var adaptiveReasoning = false
 
     var body: some View {
-        Card {
+        SettingsSection {
             row("Talk Key", "Hold to talk. Press twice for hands-free.") {
                 Button { choosing.toggle() } label: {
                     HStack(spacing: 6) {
@@ -421,6 +450,16 @@ struct PreferencesCard: View {
                         "Uses standard screen timing. Voice stays on this Mac.")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                     if liveMode { PerformanceSummary() }
+                    Divider()
+                    HStack {
+                        Label("Adaptive reasoning", systemImage: "brain").font(Theme.heading)
+                        Spacer()
+                        Toggle("Adaptive reasoning", isOn: $adaptiveReasoning)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            .disabled(model.hasLive || model.starting)
+                    }
+                    Text("Simple actions use your selected effort. Complex tasks can use extra ChatGPT requests for planning and review.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -461,7 +500,7 @@ struct PreferencesCard: View {
     }
 }
 
-/// The key of the talk keys that is down while Open Voice Cursor has the keyboard, so setup can show that the key arrives.
+/// The key of the talk keys that is down while Glance has the keyboard, so setup can show that the key arrives.
 /// Sees nothing typed into other apps, and needs no permission.
 @MainActor private final class HeldKeys: ObservableObject {
     @Published private(set) var down: TalkKey?
@@ -479,15 +518,13 @@ struct PreferencesCard: View {
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 
-private struct Card<Content: View>: View {
+private struct SettingsSection<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.large) { content }
-            .padding(Theme.large)
+        VStack(alignment: .leading, spacing: 9) { content }
+            .padding(.vertical, Theme.large)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.border))
     }
 }
 
@@ -497,9 +534,9 @@ private struct FieldFrame: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(Theme.body)
-            .padding(.horizontal, Theme.large)
+            .padding(.horizontal, 9)
             .frame(height: 32)
-            .background(Theme.background, in: RoundedRectangle(cornerRadius: Theme.medium))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.medium))
             .overlay(RoundedRectangle(cornerRadius: Theme.medium).strokeBorder(isFocused ? Theme.accent : Theme.border))
     }
 }
@@ -550,7 +587,7 @@ struct PermissionRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(permission.title).font(Theme.label)
                 if granted != true {
-                    Text(refused ? "Already on in System Settings? Quit and reopen Open Voice Cursor." : permission.purpose)
+                    Text(refused ? "Already on in System Settings? Quit and reopen Glance." : permission.purpose)
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

@@ -12,7 +12,7 @@ enum TraceSchema {
         "command_ready", "command_executed", "command_refused", "line_rejected", "no_command",
         // Only in logs of versions that asked for approval.
         "approval_asked", "approval_answered",
-        "task_continued", "checking_result", "looked_closer",
+        "task_continued", "checking_result", "looked_closer", "strategy_started", "strategy_used",
         // Lengths only: notes and answers are task content.
         "note_kept", "answer_given",
         // The talk key, and the moment the words said with it were back.
@@ -64,6 +64,8 @@ enum TraceSchema {
         "state": Set(ActionRecord.State.allCases.map(\.rawValue)),
         "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)), "reason": reasons, "outcome": outcomes,
         "failure": failures, "transport": ["ws", "http"], "host": ["api.openai.com", "127.0.0.1"],
+        "phase": ["direct", "planning", "working", "reviewing", "checkpoint", "recovery", "verification"],
+        "sent_tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale", "omitted"],
         // The tier the server says it used.
         "tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale"],
         // Asked for in `request_sent`, reported by the server in `response_done`.

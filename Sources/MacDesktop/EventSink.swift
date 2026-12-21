@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
@@ -45,27 +46,73 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         return port
     }
 
-    package func prepare(_ action: InputAction) throws -> @Sendable () throws -> Void {
+    package func prepare(_ action: InputAction, destination: PointerDestination? = nil) throws -> @Sendable () throws -> Void {
         let port = try listeningPort()
         guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
-        let events = try build(action)
+        let delivery = try delivery(for: action, destination: destination)
         let release: Bool
         if case .dragUp = action { release = true } else { release = false }
-        let batch = Batch(events: events, port: port)
+        let batch = Batch(delivery: delivery, port: port)
         return { [self] in
             try lock.withLock {
                 // A prebuilt mouse-up must still drain if the tap was disabled mid-gesture.
                 guard release || (monitor === batch.port && observed && CGEvent.tapIsEnabled(tap: batch.port)) else {
                     throw Rejection.listeningLost
                 }
-                for event in batch.events { event.post(tap: .cghidEventTap) }
+                switch batch.delivery {
+                case .keyboard(let events):
+                    for event in events { event.post(tap: .cghidEventTap) }
+                case .pointer(let pid, let events):
+                    for event in events { event.postToPid(pid) }
+                }
             }
         }
     }
 
     private struct Batch: @unchecked Sendable {
-        let events: [CGEvent]
+        let delivery: Delivery
         let port: CFMachPort
+    }
+
+    enum Delivery {
+        case keyboard([CGEvent])
+        case pointer(pid_t, [CGEvent])
+    }
+
+    // CGEvent.postToPid skips WindowServer's global hit testing. AppKit needs
+    // both the actual window number and a top-left-relative point. The public
+    // under-mouse fields alone leave locationInWindow at the window corner.
+    // Resolve the undocumented Core Graphics accessor at runtime so a missing
+    // symbol disables pointer delivery without preventing the app from starting.
+    private typealias SetLocation = @convention(c) (CGEvent, CGPoint) -> Void
+    private static let setWindowLocation: SetLocation? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation") else { return nil }
+        return unsafeBitCast(symbol, to: SetLocation.self)
+    }()
+
+    /// Never post a pointer through the HID tap, even when a target is missing.
+    func delivery(for action: InputAction, destination: PointerDestination?) throws -> Delivery {
+        let events = try build(action)
+        switch action {
+        case .key, .text: return .keyboard(events)
+        default: break
+        }
+        guard let destination, destination.pid > 0, destination.pid != getpid(),
+              destination.window > 0, UInt32(exactly: destination.window) != nil,
+              destination.origin.x.isFinite, destination.origin.y.isFinite else { throw Rejection.unknownTarget }
+        guard let setLocation = Self.setWindowLocation, let number = CGEventField(rawValue: 51) else {
+            throw Rejection.inputFailed
+        }
+        let id = Int64(destination.window)
+        for event in events {
+            let local = CGPoint(x: event.location.x - destination.origin.x, y: event.location.y - destination.origin.y)
+            event.setIntegerValueField(number, value: id)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: id)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: id)
+            setLocation(event, local)
+            guard NSEvent(cgEvent: event)?.windowNumber == destination.window else { throw Rejection.inputFailed }
+        }
+        return .pointer(destination.pid, events)
     }
 
     func build(_ action: InputAction) throws -> [CGEvent] {

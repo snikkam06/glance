@@ -14,6 +14,7 @@ import SkySteerCore
 
     @Published private(set) var mode: Mode = .idle
     @Published private(set) var hud = HUDState()
+    @Published private(set) var behavior = VisiBehavior()
     /// Starts from the model and effort kept from the last launch; setting it in `init` changes nothing else.
     @Published var draft: ProviderDraft { didSet { if draft != oldValue { draftChanged(from: oldValue) } } }
     @Published private(set) var permissions: [Permission: Bool] = [:]
@@ -190,10 +191,10 @@ import SkySteerCore
     /// A session that still works is ended first, so its start is never pressed twice by accident.
     var canStart: Bool { vision == .passed && (draft.provider != .local || detectedLocalCoordinates != nil) && !starting && !canTakeTask }
     var hasRequiredAccess: Bool { Permission.required.allSatisfy { permissions[$0] == true } }
-    /// The user is busy with Open Voice Cursor, by task or by voice, so nothing may take the keyboard.
+    /// The user is busy with Glance, by task or by voice, so nothing may take the keyboard.
     var isBusy: Bool { hud.isActive || talking || talkPending || holding }
     /// Also a paused task can be dropped for good.
-    var canStop: Bool { hud.isActive || hud.phase == .paused }
+    var canStop: Bool { hud.isActive || hud.isResumable || hud.phase == .asking }
     var canContinue: Bool { canTakeTask && hud.isResumable }
 
     // MARK: Permissions and model check
@@ -402,6 +403,8 @@ import SkySteerCore
             Task { await old.shutdown() }
         }
         hud = HUDState()
+        behavior = VisiBehavior()
+        voiceFailed = false
         (holding, unheard) = (false, false)
         (handsFreeVoice, heldVoice, voiceActivity) = (.idle, .idle, .idle)
         audioLevel = 0
@@ -427,7 +430,7 @@ import SkySteerCore
     nonisolated static let localVoiceNotice = "Voice is not available with a local model. You can still type."
 
     static func executeNeeds(_ permission: Permission) -> String {
-        "Execute needs \(permission.title). Allow Open Voice Cursor in System Settings > Privacy & Security, then choose Start Now again."
+        "Execute needs \(permission.title). Allow Glance in System Settings > Privacy & Security, then choose Start Now again."
     }
 
     /// The user is about to type or say a task.
@@ -457,6 +460,7 @@ import SkySteerCore
         unheard = false
         guard live != nil else { return }
         live?.stop()
+        behavior = VisiBehavior()
         hud.stoppedByUser()
     }
 
@@ -472,6 +476,26 @@ import SkySteerCore
     func pauseForTyping() {
         unheard = false
         if hud.isActive { live?.pauseForTyping() }
+    }
+
+    enum AvatarAction: String {
+        case settings = "Open Settings"
+        case listen = "Turn on hands-free"
+        case mute = "Turn off hands-free"
+        case cancel = "Cancel microphone request"
+        case type = "Type a task"
+        case held = "Release the talk key to finish"
+    }
+
+    @Published private var voiceFailed = false
+
+    var avatarAction: AvatarAction {
+        guard canTakeTask else { return .settings }
+        if holding { return .held }
+        if talkPending { return .cancel }
+        if talking { return .mute }
+        if !supportsVoice || wasRefused(.microphone) || voiceFailed { return .type }
+        return .listen
     }
 
     func toggleTalk() async {
@@ -506,6 +530,7 @@ import SkySteerCore
             return
         }
         primeForTask()
+        voiceFailed = false
         talking = true
         do {
             try await live.startVoice(apiKey: key) { [weak self] status in
@@ -514,6 +539,7 @@ import SkySteerCore
         } catch {
             guard request == talkRequest else { return }
             voidTalk()
+            voiceFailed = true
             notice = "Talk could not start: \(Self.describe(error)). You can still type."
         }
     }
@@ -545,6 +571,10 @@ import SkySteerCore
             next = .transcribing
         } else {
             next = .idle
+        }
+        if next == .speaking, voiceActivity != .speaking {
+            behavior.listen(interrupting: [.planning, .checking, .blocked].contains(hud.phase),
+                            now: ProcessInfo.processInfo.systemUptime)
         }
         if voiceActivity != next { voiceActivity = next }
     }
@@ -623,6 +653,7 @@ import SkySteerCore
 
     func receive(_ event: LabEvent, generation: Int) {
         guard generation == self.generation else { return }
+        behavior.apply(event, after: hud, now: ProcessInfo.processInfo.systemUptime)
         hud.apply(event)
         // Taking over or stopping a task leaves the microphone as it is. Without the monitor no words can act any more.
         if event.reason == .listeningLost, talking { closeTalk() }
@@ -664,6 +695,7 @@ import SkySteerCore
             syncVoiceActivity()
             if !holding { audioLevel = 0 }
             hud.voice(listening: false)
+            voiceFailed = true
             notice = "Voice stopped. You can type instead."
         case .unheard: break
         }

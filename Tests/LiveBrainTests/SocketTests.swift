@@ -51,6 +51,118 @@ import SkySteerCore
 
     // MARK: Going on from the last reply
 
+    func testAvatarCueInSubscriptionStreamNeedsNoExtraRequest() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            request.answer(["visi warm soft-nod", "done"])
+        }
+        defer { brain.shutdown() }
+        await run(brain, "Check the screen")
+        XCTAssertEqual(server.requests.count, 1)
+        XCTAssertEqual(https.count, 0)
+        let prompt = try XCTUnwrap(server.requests.first?.body["instructions"] as? String)
+        XCTAssertTrue(prompt.contains("visi FEELING"))
+        XCTAssertEqual(events.events.compactMap(\.cue).first?.gesture, .softNod)
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testDisplayCueRestartsWithFullContext() async throws {
+        let brain = try start(key: PlanAccess.reference) { request, _ in
+            request.answer(request.number == 1 ? ["visi calm tilt", "click 100 60"] : ["done"])
+        }
+        defer { brain.shutdown() }
+        await run(brain, "Open the report")
+        let next = try XCTUnwrap(server.requests.dropFirst().first)
+        XCTAssertNil(next.body["previous_response_id"])
+        XCTAssertTrue(next.text.contains("#1 click: sent"))
+        XCTAssertGreaterThanOrEqual(next.pictures, 1)
+        XCTAssertEqual(sink.actions.count, 1)
+    }
+
+    func testCompletionDuringSettleRestartsWithFreshVerificationImage() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            guard request.number == 1 else { return request.answer(["done"]) }
+            request.begin()
+            request.say("visi calm tilt\nclick 100 60\ndone\n")
+            request.endText()
+        }
+        defer { brain.shutdown() }
+        brain.submit("Open the report")
+        let verifying = await waitUntil { (try? self.logged("checking_result").count) == 1 }
+        guard verifying else { return XCTFail("No verification") }
+        frames.latest = makeFrame(id: 2, signature: [UInt8](repeating: 200, count: 2560))
+        server.requests[0].end()
+        _ = await waitUntil { self.events.saidDone() }
+        let next = try XCTUnwrap(server.requests.dropFirst().first)
+        XCTAssertNil(next.body["previous_response_id"])
+        XCTAssertTrue(next.text.contains("#1 click: sent"))
+        XCTAssertTrue(next.text.contains("Only look now"))
+        XCTAssertTrue(next.text.contains("Instruction:"))
+        XCTAssertGreaterThanOrEqual(next.pictures, 1)
+        XCTAssertEqual(events.events.filter { $0.kind == .request }.map(\.frameID), [1, 2])
+        XCTAssertEqual(sink.actions.count, 1)
+        XCTAssertEqual(server.opened, 1)
+    }
+
+    func testEarlyAnswerRestartsWithReadOnlyVerification() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            request.answer(request.number == 1 ? ["click 100 60", "answer Complete"] : ["click 60 20"])
+        }
+        defer { brain.shutdown() }
+        brain.submit("Read the result")
+        _ = await waitUntil { !brain.isTaskOpen }
+        let next = try XCTUnwrap(server.requests.dropFirst().first)
+        XCTAssertNil(next.body["previous_response_id"])
+        XCTAssertTrue(next.text.contains("Your answer preceded the result"))
+        XCTAssertGreaterThanOrEqual(next.pictures, 1)
+        XCTAssertEqual(events.events.last?.kind, .finishedUnverified)
+        XCTAssertEqual(sink.actions.count, 1)
+    }
+
+    func testCorrectionDiscardsACompletionStillDrainingDuringVerification() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            guard request.number == 1 else { return request.answer(["done"]) }
+            request.begin()
+            request.say("click 100 60\ndone\n")
+            request.endText()
+        }
+        defer { brain.shutdown() }
+        brain.submit("Open the report")
+        let verifying = await waitUntil { (try? self.logged("checking_result").count) == 1 }
+        guard verifying else { return XCTFail("No verification") }
+        brain.submit("Read the title instead")
+        server.requests[0].end()
+        _ = await waitUntil { !brain.isTaskOpen }
+        let next = try XCTUnwrap(server.requests.dropFirst().first)
+        XCTAssertNil(next.body["previous_response_id"])
+        XCTAssertTrue(next.text.contains("Read the title instead"))
+        XCTAssertTrue(next.text.contains("#1 click: sent"))
+        XCTAssertEqual(sink.actions.count, 1)
+    }
+
+    func testDroppedLinesBreakTheChainEvenWithAValidCueOrCompletion() async throws {
+        for tail in [["visi calm tilt"], ["done", "click 60 20"]] {
+            var options = LiveOptions()
+            options.liveMode = true
+            server = FakeServer()
+            let before = sink.actions.count
+            let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+                request.answer(request.number == 1 ? ["visi calm tilt", "click 100 60"] + tail : ["done"])
+            }
+            defer { brain.shutdown() }
+            await run(brain, "Open the report")
+            let next = try XCTUnwrap(server.requests.dropFirst().first)
+            XCTAssertNil(next.body["previous_response_id"])
+            XCTAssertTrue(next.text.contains("Instruction: Open the report"))
+            XCTAssertEqual(sink.actions.count, before + 1)
+        }
+    }
+
     func testPlanUsesOneUnnamedStreamAndReusesTheConnection() async throws {
         let brain = try start(key: PlanAccess.reference) { request, _ in
             if !request.lane.isEmpty { return request.fail(400, "unsupported_parameter", param: "stream_id") }
@@ -166,6 +278,48 @@ import SkySteerCore
         let text = try String(contentsOfFile: folder + "/" + FileManager.default.contentsOfDirectory(atPath: folder)[0], encoding: .utf8)
         for secret in ["resp-", "lane-", "Save the report"] { XCTAssertFalse(text.contains(secret), secret) }
         XCTAssertTrue(text.contains("socket_opened"))
+    }
+
+    func testAdaptivePlanKeepsDirectActionsFastAndBriefAcrossChainReset() async throws {
+        var options = LiveOptions(config: ProviderConfig(model: OpenAIModel.terra.id, apiKey: PlanAccess.reference, effort: .noReasoning))
+        options.adaptiveReasoning = true
+        options.liveMode = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            switch request.number {
+            case 1: request.answer(["click 100 60"])
+            case 2: request.answer(["done"])
+            case 3: request.answer(["plan_task"])
+            case 4: request.answer(["task_brief Check totals"])
+            case 5: request.fail(400, "previous_response_not_found")
+            case 6: request.answer(["review_task"])
+            default: request.answer(["done"])
+            }
+        }
+        await run(brain, "Open the report")
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertEqual(sink.actions.count, 1)
+        await run(brain, "Compare the totals")
+        let requests = server.requests
+        XCTAssertEqual(requests.map { ($0.body["reasoning"] as? [String: String])?["effort"] },
+                       ["none", "none", "none", "high", "medium", "medium", "high"])
+        XCTAssertTrue(requests.allSatisfy { $0.body["service_tier"] as? String == "priority" })
+        let sent = try logged("request_sent")
+        XCTAssertTrue(sent.allSatisfy { $0.word("sent_tier") == "priority" })
+        XCTAssertEqual(sent.suffix(4).map { $0.word("phase") }, ["planning", "working", "working", "reviewing"])
+        guard requests.count == 7 else { return }
+        XCTAssertNotNil(requests[4].body["previous_response_id"])
+        XCTAssertNil(requests[5].body["previous_response_id"])
+        for request in requests.suffix(3) {
+            let input = try XCTUnwrap(request.body["input"] as? [[String: Any]])
+            let parts = try XCTUnwrap(input.last?["content"] as? [[String: Any]])
+            XCTAssertTrue((parts.first?["text"] as? String)?.contains("Check totals") == true)
+            XCTAssertFalse((request.body["instructions"] as? String)?.contains("Check totals") == true)
+        }
+        XCTAssertEqual(https.count, 0)
+        for file in try FileManager.default.contentsOfDirectory(atPath: folder) {
+            let trace = try String(contentsOfFile: folder + "/" + file, encoding: .utf8)
+            XCTAssertFalse(trace.contains("Check totals"))
+        }
     }
 
     func testQuickExecuteChangesOnlyTheEffortAndKeepsTheChain() async throws {
@@ -643,6 +797,7 @@ import SkySteerCore
         await run(brain, "Open the report")
         await run(brain, "Close it")
         XCTAssertEqual(server.requests.map { $0.body["service_tier"] != nil }, [true, false, false])
+        XCTAssertEqual(try logged("request_sent").map { $0.word("sent_tier") }, ["fast", "omitted", "omitted"])
         XCTAssertEqual(https.count, 0)
     }
 

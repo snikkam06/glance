@@ -18,7 +18,7 @@ final class FakeFrames: LiveFrameSource, @unchecked Sendable {
 final class MonitoredSink: PreparedInputSink, @unchecked Sendable {
     var listening = true
     func checkListening() throws { if !listening { throw Rejection.listeningLost } }
-    func prepare(_ action: InputAction) throws -> @Sendable () throws -> Void { try checkListening(); return {} }
+    func prepare(_ action: InputAction, destination: PointerDestination? = nil) throws -> @Sendable () throws -> Void { try checkListening(); return {} }
     func perform(_ action: InputAction) throws { try prepare(action)() }
 }
 

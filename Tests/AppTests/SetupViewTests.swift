@@ -51,6 +51,16 @@ import XCTest
         XCTAssertFalse(backend.permissionCalls.contains { $0.0 == .microphone && $0.1 })
     }
 
+    func testSubscriptionSetupWithLocalVoice() async throws {
+        let model = AppModel(backend: FakeBackend(grants: .executeAndTalk))
+        model.draft.plan = true
+        await model.refreshPermissions()
+        try draw(model, "subscription")
+        model.catalog = [PlanModel(slug: model.draft.model, display_name: "GPT-6.1 Terra", visibility: "list")]
+        model.draft.connected = true
+        try draw(model, "connected")
+    }
+
     func testDrawsEachModelWithItsEfforts() async throws {
         let backend = FakeBackend(grants: .execute)
         let model = AppModel(backend: backend)
@@ -61,9 +71,9 @@ import XCTest
         }
     }
 
-    /// The menu bar shows Viki as a template, so macOS tints it to match a light or dark bar.
-    func testTheMenuBarIconIsVikiAsATemplate() throws {
-        let image = VikiCloudView.menuBarImage()
+    /// The menu bar shows Visi as a template, so macOS tints it to match a light or dark bar.
+    func testTheMenuBarIconIsVisiAsATemplate() throws {
+        let image = VisiAvatar.menuBarImage()
         XCTAssertTrue(image.isTemplate)
         XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
         for dark in [false, true] {

@@ -5,7 +5,7 @@ import XCTest
 @testable import SkySteerApp
 
 @MainActor final class LocalProviderAppTests: XCTestCase {
-    /// Amendment A: with Local selected, Open Voice Cursor never reads an OpenAI key (Keychain or env),
+    /// Amendment A: with Local selected, Glance never reads an OpenAI key (Keychain or env),
     /// never primes, never starts voice (even if an OpenAI key exists), and keeps typing working.
     func testLocalNeverReadsOpenAIKeyPrimesOrStartsVoiceEvenWhenOpenAIKeyExists() async {
         let backend = FakeBackend(environment: ["OPENAI_API_KEY": "sk-env-secret"], grants: .executeAndTalk)

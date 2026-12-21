@@ -4,7 +4,7 @@ import MacDesktop
 import Providers
 import SkySteerCore
 
-/// System permissions Open Voice Cursor can ask for, in the order the checklist shows them.
+/// System permissions Glance can ask for, in the order the checklist shows them.
 enum Permission: String, CaseIterable, Identifiable {
     case screen, accessibility, microphone
 
@@ -39,7 +39,7 @@ enum Permission: String, CaseIterable, Identifiable {
 
     var purpose: String {
         switch self {
-        case .screen: return "Sees your main display. Allow it first: macOS may reopen Open Voice Cursor."
+        case .screen: return "Sees your main display. Allow it first: macOS may reopen Glance."
         case .accessibility: return "Clicks, types, checks targets, and notices Esc and the talk key."
         case .microphone: return "Optional. Recognizes speech on this Mac. Allow both prompts."
         }

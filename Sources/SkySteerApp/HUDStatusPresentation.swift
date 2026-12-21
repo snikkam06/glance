@@ -8,7 +8,7 @@ enum HUDControl: Equatable {
     case endSession
 }
 
-/// Visual tone for the lower status bubble's indicator dot and label.
+/// Visual tone for the status caption.
 enum HUDTone: Equatable {
     case accent
     case warning
@@ -40,17 +40,13 @@ enum HUDBubbleContent: Equatable {
     case hint(String)
 }
 
-/// What renders next to the Viki icon inside the main pill.
-enum HUDActivityKind: Equatable {
-    case voiceBars(listening: Bool, holding: Bool)
-    case loadingDots(tone: HUDTone)
-}
-
 /// Pure presentation model for the floating pill and lower status bubble so every state can be unit-tested.
 struct HUDPresentation: Equatable {
-    let vikiMood: VikiMood
-    let activity: HUDActivityKind
+    let activity: VisiState.Activity
+    let expression: VisiState.Expression
     let showsLiveControls: Bool
+    let showsDockedCursor: Bool
+    let showsCaption: Bool
     let microphoneActive: Bool
     let microphoneHolding: Bool
     let microphonePending: Bool
@@ -74,6 +70,8 @@ struct HUDPresentation: Equatable {
         typing: Bool,
         answerOpen: Bool,
         doneDismissed: Bool = false,
+        pointerAway: Bool = false,
+        finishedAtDock: Bool = false,
         canContinue: Bool,
         hovered: HUDControl?
     ) -> HUDPresentation {
@@ -82,35 +80,21 @@ struct HUDPresentation: Equatable {
         let isTaskBusy = [.planning, .checking, .blocked].contains(hud.phase)
         let activeVoice: AppModel.VoiceActivity = (isLive && !starting && !isTaskBusy) ? voiceActivity : .idle
 
-        let mood: VikiMood
-        if starting {
-            mood = .starting
-        } else if activeVoice == .transcribing {
-            mood = .thinking
-        } else if activeVoice == .speaking {
-            mood = .listening
+        let activity: VisiState.Activity
+        if typing {
+            activity = .typing
+        } else if starting || activeVoice == .transcribing {
+            activity = .thinking
+        } else if let action = hud.action {
+            activity = action == .typing ? .typing : .working
+        } else if isTaskBusy {
+            activity = .thinking
+        } else if hud.phase == .answered && answerOpen && activeVoice == .idle {
+            activity = .speaking
+        } else if activeVoice == .speaking || hud.phase == .listening || micActive {
+            activity = .listening
         } else {
-            switch hud.phase {
-            case .planning, .checking, .blocked:
-                mood = .thinking
-            case .asking:
-                mood = .speaking
-            case .answered:
-                mood = answerOpen ? .speaking : .listening
-            case .ready, .listening, .paused, .stopped, .failed, .done, .noAction, .unverified:
-                mood = .listening
-            }
-        }
-
-        let activity: HUDActivityKind
-        if starting {
-            activity = .loadingDots(tone: .accent)
-        } else if hud.phase == .blocked {
-            activity = .loadingDots(tone: .warning)
-        } else if hud.phase == .planning || hud.phase == .checking || activeVoice == .transcribing {
-            activity = .loadingDots(tone: .accent)
-        } else {
-            activity = .voiceBars(listening: micActive || activeVoice == .speaking, holding: holding)
+            activity = .resting
         }
 
         let bubble: HUDBubbleContent?
@@ -137,10 +121,45 @@ struct HUDPresentation: Equatable {
             )
         }
 
+        let expression: VisiState.Expression
+        if typing || starting || activeVoice == .transcribing {
+            expression = .neutral
+        } else if activeVoice == .speaking {
+            expression = .warm
+        } else {
+            switch hud.phase {
+            case .asking: expression = .curious
+            case .paused, .unverified: expression = .unsure
+            case .blocked: expression = .startled
+            case .failed: expression = .deflated
+            case .stopped: expression = .docile
+            case .done where !doneDismissed: expression = .delighted
+            case .answered where answerOpen: expression = .warm
+            default: expression = activity == .listening ? .warm : activity == .thinking ? .curious : .calm
+            }
+        }
+
+        // In hands-free mode the face carries routine feedback, even on hover.
+        // Keep material results, notices and recovery actions accessible.
+        let showsCaption: Bool
+        if isLive && talking && !holding && !starting {
+            switch bubble {
+            case .hint, nil: showsCaption = false
+            case let .status(_, detail, tone, action):
+                showsCaption = action != nil || tone == .danger || tone == .warning ||
+                    (detail != nil && !hud.routineDetail)
+            }
+        } else {
+            showsCaption = isLive || bubble != nil
+        }
+
         return HUDPresentation(
-            vikiMood: mood,
             activity: activity,
+            expression: expression,
             showsLiveControls: isLive,
+            showsDockedCursor: isLive && !starting && !typing && !pointerAway &&
+                (isTaskBusy || (finishedAtDock && hud.phase == .done && !doneDismissed)),
+            showsCaption: showsCaption,
             microphoneActive: micActive,
             microphoneHolding: holding,
             microphonePending: talkPending,
@@ -227,11 +246,12 @@ struct HUDPresentation: Equatable {
             let detail = holding ? "Holding \(talkKeyName)…" : extraNotice
             return .status(label: "Listening", detail: detail, tone: holding ? .warning : .accent, action: nil)
 
-        case .planning:
-            return .status(label: "Thinking", detail: hud.detail ?? extraNotice, tone: .accent, action: nil)
-
-        case .checking:
-            return .status(label: "Working", detail: hud.detail ?? extraNotice, tone: .accent, action: nil)
+        case .planning, .checking:
+            if !hud.routineDetail, let detail = hud.detail {
+                return .status(label: "Blocked", detail: detail, tone: .warning, action: nil)
+            }
+            let label = hud.action == .typing ? "Typing" : hud.action == .working ? "Working" : "Thinking"
+            return .status(label: label, detail: hud.detail ?? extraNotice, tone: .accent, action: nil)
 
         case .blocked:
             return .status(label: "Re-looking", detail: hud.detail ?? extraNotice, tone: .warning, action: nil)
@@ -262,8 +282,8 @@ struct HUDPresentation: Equatable {
 
         case .unverified:
             return .status(
-                label: "Not Verified",
-                detail: hud.detail ?? extraNotice,
+                label: "Paused · Result unclear",
+                detail: hud.detail ?? extraNotice ?? "I couldn’t verify the result on screen.",
                 tone: .warning,
                 action: canContinue ? .continueTask : nil
             )

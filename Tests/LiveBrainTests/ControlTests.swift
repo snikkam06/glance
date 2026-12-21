@@ -16,6 +16,7 @@ import SkySteerCore
         var count: Int { lock.withLock { bodies.count } }
         func content(_ index: Int) -> [[String: Any]] { lock.withLock { bodies[index]["input"] as? [[String: Any]] ?? [] } }
         func effort(_ index: Int) -> String? { lock.withLock { (bodies[index]["reasoning"] as? [String: Any])?["effort"] as? String } }
+        func instructions(_ index: Int) -> String { lock.withLock { bodies[index]["instructions"] as? String ?? "" } }
         func text(_ index: Int) -> String { content(index).compactMap { $0["content"] as? String }.joined(separator: "\n") }
         func pictures(_ index: Int) -> [String] {
             (content(index).last?["content"] as? [[String: Any]] ?? []).compactMap { $0["image_url"] as? String }
@@ -85,6 +86,28 @@ import SkySteerCore
         await ended(brain, 2)
         XCTAssertEqual(ends.last?.kind, .finished)
         XCTAssertEqual(sink.actions.count, 1)
+    }
+
+    func testAvatarCueStaysOutOfCommandsAndHistory() async {
+        let brain = start([["visi curious glance", "click 100 60"], ["done"]])
+        brain.submit("Select the button")
+        await ended(brain)
+        XCTAssertTrue(server.instructions(0).contains("visi FEELING"))
+        XCTAssertEqual(server.count, 2)
+        XCTAssertEqual(events.events.compactMap(\.cue), [AvatarCue("visi curious glance")!])
+        XCTAssertEqual(events.events.first { $0.kind == .command }?.point, CGPoint(x: 100, y: 60))
+        XCTAssertEqual(sink.actions.count, 1)
+        XCTAssertFalse(server.text(1).contains("visi curious glance"))
+    }
+
+    func testInvalidAvatarCueDropsDependentInput() async {
+        XCTAssertNil(AvatarCue("visi warm\nclick 100 60"))
+        XCTAssertNil(AvatarCue("visi unknown tilt"))
+        let brain = start([["visi warm click 100 60", "click 100 60"], ["done"]])
+        brain.submit("Check the screen")
+        await ended(brain)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertTrue(events.events.compactMap(\.cue).isEmpty)
     }
 
     func testClickingACancelButtonIsOrdinaryWork() async {

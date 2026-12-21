@@ -126,7 +126,7 @@ enum SetupProblem: Error, Equatable {
     var message: String {
         switch self {
         case .missingModel: return "Enter an OpenAI model that can read images."
-        case .missingKey: return "Paste an OpenAI key, or launch Open Voice Cursor with \(ProviderDraft.environmentName) set."
+        case .missingKey: return "Paste an OpenAI key, or launch Glance with \(ProviderDraft.environmentName) set."
         case .unsupportedEffort: return "This model does not take that reasoning effort. Choose another one."
         case .invalidLocalPort: return "Enter a port between 1 and 65535 for the local server on 127.0.0.1."
         case .missingLocalModel: return "Enter the model name served by your local server."

@@ -1,0 +1,11 @@
+{
+  "name": "voice-cursor-visi",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "esbuild": "0.27.3",
+    "visi-react": "0.2.0"
+  }
+}

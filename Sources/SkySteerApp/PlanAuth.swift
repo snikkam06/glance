@@ -95,7 +95,7 @@ enum PlanAuth {
             "state": state, "nonce": nonce, "code_challenge_method": "S256",
             "code_challenge": Data(SHA256.hash(data: Data(verifier.utf8))).url64,
         ]
-        if client == nil { params["agent_name_hint"] = "Open Voice Cursor" }
+        if client == nil { params["agent_name_hint"] = "Glance" }
         let url = URL(string: issuer + "/api/accounts/authorize?" + form(params))!
         guard await MainActor.run(body: { NSWorkspace.shared.open(url) }) else { throw PlanError.invalid }
         let (code, id) = try await withCheckedThrowingContinuation {
@@ -141,7 +141,7 @@ enum PlanAuth {
                 continue
             }
             let message =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Open Voice Cursor to finish setup."
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Glance to finish setup."
             _ = message.withCString { send(peer, $0, message.utf8.count, 0) }
             return response
         }

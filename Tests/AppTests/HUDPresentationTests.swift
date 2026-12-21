@@ -13,6 +13,7 @@ final class HUDPresentationTests: XCTestCase {
         talkPending: Bool = false,
         microphoneRefused: Bool = false,
         voiceActivity: AppModel.VoiceActivity = .idle,
+        pointerAway: Bool = false,
         isRecording: Bool = false,
         notice: String? = nil,
         talkHint: String? = nil,
@@ -20,6 +21,7 @@ final class HUDPresentationTests: XCTestCase {
         typing: Bool = false,
         answerOpen: Bool = false,
         doneDismissed: Bool = false,
+        finishedAtDock: Bool = false,
         canContinue: Bool = false,
         hovered: HUDControl? = nil
     ) -> HUDPresentation {
@@ -39,53 +41,143 @@ final class HUDPresentationTests: XCTestCase {
             typing: typing,
             answerOpen: answerOpen,
             doneDismissed: doneDismissed,
+            pointerAway: pointerAway,
+            finishedAtDock: finishedAtDock,
             canContinue: canContinue,
             hovered: hovered
         )
     }
 
-    func testVikiMoodAndActivityFollowAgentPhase() {
+    func testGlanceStaysVisibleThroughKeyboardOnlyWork() {
+        var hud = HUDState()
+        XCTAssertFalse(makePresentation(hud: hud).showsDockedCursor)
+        for event in [LabEvent(.instruction, run: 1), LabEvent(.request, run: 1),
+                      LabEvent(.posted, run: 1, verb: "open_app"), LabEvent(.command, run: 1, verb: "key"),
+                      LabEvent(.posted, run: 1, verb: "key"), LabEvent(.waitStarted, run: 1)] {
+            hud.apply(event)
+            XCTAssertTrue(makePresentation(hud: hud).showsDockedCursor)
+            XCTAssertTrue(makePresentation(hud: hud, talking: true).showsDockedCursor)
+            XCTAssertFalse(makePresentation(hud: hud, pointerAway: true).showsDockedCursor)
+            XCTAssertFalse(makePresentation(hud: hud, typing: true).showsDockedCursor)
+            XCTAssertFalse(makePresentation(hud: hud, mode: .idle).showsDockedCursor)
+        }
+        hud.apply(LabEvent(.finished, run: 1))
+        XCTAssertTrue(makePresentation(hud: hud, talking: true, finishedAtDock: true).showsDockedCursor)
+        XCTAssertFalse(makePresentation(hud: hud, doneDismissed: true, finishedAtDock: true).showsDockedCursor)
+        for event in [LabEvent(.stopped, run: 2), LabEvent(.finished, run: 3),
+                      LabEvent(.speechStarted, run: 4), LabEvent(.stopped, run: 5, reason: .takeoverEscape)] {
+            hud.apply(event)
+            XCTAssertFalse(makePresentation(hud: hud).showsDockedCursor)
+        }
+    }
+
+    @MainActor
+    func testAvatarTracksVoiceFailureRetryAndSessionEnd() async throws {
+        let backend = FakeBackend(grants: .executeAndTalk)
+        let model = await connectedModel(backend)
+        XCTAssertEqual(model.avatarAction, .settings)
+        await model.startExecute()
+        XCTAssertEqual(model.avatarAction, .listen)
+        await model.toggleTalk()
+        XCTAssertEqual(model.avatarAction, .mute)
+        let status = try XCTUnwrap(backend.runs.last?.statuses.last)
+        status(.failed)
+        await drainMain()
+        XCTAssertEqual(model.avatarAction, .type)
+        await model.toggleTalk()
+        XCTAssertEqual(model.avatarAction, .mute)
+        await model.toggleTalk()
+        XCTAssertEqual(model.avatarAction, .listen)
+        model.endSession()
+        XCTAssertEqual(model.avatarAction, .settings)
+    }
+
+    @MainActor
+    func testAvatarCanCancelPermissionAndOffersTypingAfterDenial() async {
+        let backend = FakeBackend(grants: .execute)
+        let model = await connectedModel(backend)
+        await model.startExecute()
+        backend.holdPermission = .microphone
+        let pending = Task { await model.toggleTalk() }
+        while !backend.isHoldingPermission { await Task.yield() }
+        XCTAssertEqual(model.avatarAction, .cancel)
+        await model.toggleTalk()
+        backend.holdPermission = nil
+        backend.releasePermission()
+        await pending.value
+        XCTAssertEqual(model.avatarAction, .listen)
+        await model.toggleTalk()
+        XCTAssertEqual(model.avatarAction, .type)
+        XCTAssertEqual(backend.runs.last?.voiceStarts, 0)
+        model.endSession()
+    }
+
+    func testHandsFreeHidesRoutineCaptionsButKeepsQuestionsAndRecovery() {
+        XCTAssertFalse(makePresentation(talking: true).showsCaption)
+        XCTAssertFalse(makePresentation(talking: true, hovered: .microphone).showsCaption)
+        XCTAssertFalse(makePresentation(talking: true, voiceActivity: .speaking).showsCaption)
+        XCTAssertFalse(makePresentation(talking: true, voiceActivity: .transcribing).showsCaption)
+        XCTAssertTrue(makePresentation(holding: true).showsCaption)
+        XCTAssertTrue(makePresentation(talking: true, notice: "Check access").showsCaption)
+        var hud = HUDState()
+        hud.apply(LabEvent(.instruction, run: 1))
+        XCTAssertFalse(makePresentation(hud: hud, talking: true).showsCaption)
+        hud.apply(LabEvent(.command, run: 1, verb: "click"))
+        XCTAssertFalse(makePresentation(hud: hud, talking: true).showsCaption)
+        hud.apply(LabEvent(.asked, run: 1))
+        XCTAssertTrue(makePresentation(hud: hud, talking: true).showsCaption)
+        hud.apply(LabEvent(.stopped, run: 2, reason: .takeoverEscape))
+        XCTAssertTrue(makePresentation(hud: hud, talking: true, canContinue: true).showsCaption)
+    }
+
+    @MainActor
+    func testVisiPaletteRejectsMalformedSamplesAndFiltersSmallChanges() {
+        let colors = VisiColors()
+        colors.accept([68, 130, 218, 134, 188, 246])
+        XCTAssertEqual(colors.palette, .calm)
+        let pink = [210, 90, 160, 245, 154, 79]
+        colors.accept(pink)
+        colors.accept([0, 0, 0])
+        colors.accept([256, 0, 0, 0, 0, 0])
+        XCTAssertEqual(colors.palette, VisiPalette(pink))
+    }
+
+    func testVisiFollowsAgentPhase() {
         let starting = makePresentation(starting: true)
-        XCTAssertEqual(starting.vikiMood, .starting)
-        XCTAssertEqual(starting.activity, .loadingDots(tone: .accent))
+        XCTAssertEqual(starting.activity, .thinking)
         XCTAssertEqual(starting.bubble, .status(label: "Starting", detail: "Connecting Execute session…", tone: .accent, action: nil))
 
         var hud = HUDState()
         hud.voice(listening: true)
         let listening = makePresentation(hud: hud, talking: true)
-        XCTAssertEqual(listening.vikiMood, .listening)
-        XCTAssertEqual(listening.activity, .voiceBars(listening: true, holding: false))
+        XCTAssertEqual(listening.activity, .listening)
         XCTAssertEqual(listening.bubble, .status(label: "Listening", detail: nil, tone: .accent, action: nil))
 
         hud.apply(LabEvent(.instruction, run: 1, note: "Open Notes"))
         let thinking = makePresentation(hud: hud, talking: true)
-        XCTAssertEqual(thinking.vikiMood, .thinking)
-        XCTAssertEqual(thinking.activity, .loadingDots(tone: .accent))
+        XCTAssertEqual(thinking.activity, .thinking)
         XCTAssertEqual(thinking.bubble, .status(label: "Thinking", detail: "“Open Notes”", tone: .accent, action: nil))
 
         hud.apply(LabEvent(.command, run: 1, turn: 1, verb: "click"))
         let working = makePresentation(hud: hud)
-        XCTAssertEqual(working.vikiMood, .thinking)
-        XCTAssertEqual(working.activity, .loadingDots(tone: .accent))
+        XCTAssertEqual(working.activity, .working)
         XCTAssertEqual(working.bubble, .status(label: "Working", detail: "Checking click against the live screen", tone: .accent, action: nil))
 
         hud.apply(LabEvent(.rejected, run: 1, turn: 1, reason: .staleTarget))
         let blocked = makePresentation(hud: hud)
-        XCTAssertEqual(blocked.vikiMood, .thinking)
-        XCTAssertEqual(blocked.activity, .loadingDots(tone: .warning))
+        XCTAssertEqual(blocked.activity, .thinking)
         XCTAssertEqual(blocked.bubble, .status(label: "Re-looking", detail: Rejection.staleTarget.userText, tone: .warning, action: nil))
 
         hud.apply(LabEvent(.asked, run: 1, note: "Which folder?"))
         let asking = makePresentation(hud: hud)
-        XCTAssertEqual(asking.vikiMood, .speaking)
+        XCTAssertEqual(asking.expression, .curious)
         XCTAssertEqual(asking.bubble, .status(label: "Question", detail: "Which folder?", tone: .warning, action: .answer))
 
         hud.apply(LabEvent(.answered, run: 2, note: "Done summarizing."))
         let answeredClosed = makePresentation(hud: hud, answerOpen: false)
-        XCTAssertEqual(answeredClosed.vikiMood, .listening)
         XCTAssertNil(answeredClosed.bubble)
         let answeredOpen = makePresentation(hud: hud, answerOpen: true)
-        XCTAssertEqual(answeredOpen.vikiMood, .speaking)
+        XCTAssertEqual(answeredOpen.activity, .speaking)
         XCTAssertNil(answeredOpen.bubble)
     }
 
@@ -97,11 +189,13 @@ final class HUDPresentationTests: XCTestCase {
         XCTAssertNil(makePresentation(microphoneRefused: true).bubble, "holding the key would do nothing")
         var done = HUDState()
         done.apply(LabEvent(.finished, run: 1, note: "Saved"))
+        XCTAssertEqual(makePresentation(hud: done).expression, .delighted)
+        XCTAssertEqual(makePresentation(hud: done, doneDismissed: true).expression, .calm)
         XCTAssertEqual(makePresentation(hud: done, doneDismissed: true).bubble, .hint("Hold Right Command to talk"))
         XCTAssertNil(makePresentation(hud: done, microphoneRefused: true, doneDismissed: true).bubble)
         XCTAssertNil(makePresentation(typing: true).bubble)
         XCTAssertNil(makePresentation(mode: .idle).bubble)
-        XCTAssertEqual(idle.activity, .voiceBars(listening: false, holding: false))
+        XCTAssertEqual(idle.activity, .resting)
 
         let off = makePresentation(mode: .idle)
         XCTAssertFalse(off.showsLiveControls)
@@ -135,23 +229,41 @@ final class HUDPresentationTests: XCTestCase {
         XCTAssertEqual(failedIdle.bubble, .status(label: "Failed", detail: AppModel.captureNotice, tone: .danger, action: .openSettings))
     }
 
-    func testVoiceBarRiseAndHeightStayBounded() {
-        XCTAssertEqual(HUDVoiceBars.rise(0), 0)
-        XCTAssertEqual(HUDVoiceBars.rise(.nan), 0)
-        XCTAssertEqual(HUDVoiceBars.rise(0.01), 0)
-        XCTAssertGreaterThan(HUDVoiceBars.rise(0.06), 0)
-        XCTAssertEqual(HUDVoiceBars.rise(1.0), 1)
+    func testTypingAndWorkingFollowCommandsThroughScreenSettling() {
+        var hud = HUDState()
+        for (verb, motion) in [("type", VisiState.Activity.typing), ("click", .working)] {
+            for kind in [LabEvent.Kind.command, .posted, .waitStarted] {
+                hud.apply(LabEvent(kind, run: 1, verb: verb))
+                XCTAssertEqual(makePresentation(hud: hud).activity, motion)
+            }
+            hud.apply(LabEvent(.request, run: 1))
+            XCTAssertEqual(makePresentation(hud: hud).activity, .thinking)
+        }
+        hud.apply(LabEvent(.rejected, run: 1, reason: .ownWindow))
+        XCTAssertEqual(makePresentation(hud: hud).bubble,
+                       .status(label: "Blocked", detail: Rejection.ownWindow.userText, tone: .warning, action: nil))
+        hud.apply(LabEvent(.command, run: 1, verb: "type"))
+        hud.apply(LabEvent(.stopped, run: 1, reason: .takeoverEscape))
+        hud.apply(LabEvent(.posted, run: 1, verb: "type"))
+        XCTAssertEqual(makePresentation(hud: hud).activity, .resting)
+        XCTAssertEqual(makePresentation(hud: hud, typing: true).activity, .typing)
+    }
 
-        let resting = HUDVoiceBars.height(bar: 0, rise: 0, envelope: 0.5, presence: 0)
-        XCTAssertEqual(resting, HUDVoiceBars.restHeight, accuracy: 0.001)
-
-        let speaking = HUDVoiceBars.height(bar: 0, rise: 1, envelope: 1, presence: 1)
-        XCTAssertGreaterThan(speaking, resting)
-        XCTAssertLessThanOrEqual(speaking, HUDVoiceBars.peaks[0] * 1.5 + 0.01)
-
-        XCTAssertEqual(HUDLoadingDots.litDot(head: 0.2), 0)
-        XCTAssertEqual(HUDLoadingDots.litDot(head: 3.9), 3)
-        XCTAssertEqual(HUDLoadingDots.litDot(head: 4.1), 0)
+    func testVisiOnlySendsPresentationValuesAndBoundsVolume() {
+        XCTAssertEqual(VisiState(.listening, level: .nan), VisiState(.listening))
+        XCTAssertEqual(VisiState(.listening, level: 0.01), VisiState(.listening))
+        XCTAssertNotEqual(VisiState(.listening, level: 0.06), VisiState(.listening))
+        XCTAssertEqual(VisiState(.listening, level: 1), VisiState(.listening, level: 2))
+        XCTAssertEqual(VisiState(.listening, level: 1, still: true).level, 0)
+        XCTAssertEqual(VisiState(.thinking, level: 1).level, 0)
+        XCTAssertEqual(VisiState.Expression.allCases.count, 11)
+        XCTAssertEqual(VisiState.Gesture.allCases.count, 15)
+        for gesture in VisiState.Gesture.allCases {
+            let payload = VisiState(.resting, preview: .init(gesture: gesture)).payload
+            XCTAssertEqual(payload["activity"] as? String, "speaking")
+            XCTAssertEqual(payload["accent"] as? String, gesture.rawValue)
+            XCTAssertEqual(Set(payload.keys), ["activity", "expression", "level", "still", "x", "y", "accent", "turn", "mood", "preview", "speaking"])
+        }
     }
 
     @MainActor
@@ -230,38 +342,33 @@ final class HUDPresentationTests: XCTestCase {
         unverified.apply(LabEvent(.finishedUnverified, run: 1, note: "Chrome is still open."))
 
         let quiet = makePresentation(hud: unverified, talking: true, voiceActivity: .idle, canContinue: true)
-        XCTAssertEqual(quiet.bubble, .status(label: "Not Verified", detail: "Chrome is still open.", tone: .warning, action: .continueTask))
-        XCTAssertEqual(quiet.activity, .voiceBars(listening: true, holding: false))
+        XCTAssertEqual(quiet.bubble, .status(label: "Paused · Result unclear", detail: "Chrome is still open.", tone: .warning, action: .continueTask))
+        XCTAssertEqual(quiet.activity, .listening)
 
         let speaking = makePresentation(hud: unverified, talking: true, voiceActivity: .speaking, canContinue: true)
-        XCTAssertEqual(speaking.vikiMood, .listening)
-        XCTAssertEqual(speaking.activity, .voiceBars(listening: true, holding: false))
+        XCTAssertEqual(speaking.activity, .listening)
         XCTAssertEqual(speaking.bubble, .status(label: "Listening", detail: nil, tone: .accent, action: nil))
 
         let transcribing = makePresentation(hud: unverified, talking: true, voiceActivity: .transcribing, canContinue: true)
-        XCTAssertEqual(transcribing.vikiMood, .thinking)
-        XCTAssertEqual(transcribing.activity, .loadingDots(tone: .accent))
+        XCTAssertEqual(transcribing.activity, .thinking)
         XCTAssertEqual(transcribing.bubble, .status(label: "Transcribing", detail: nil, tone: .accent, action: nil))
 
         let restored = makePresentation(hud: unverified, talking: true, voiceActivity: .idle, canContinue: true)
-        XCTAssertEqual(restored.bubble, .status(label: "Not Verified", detail: "Chrome is still open.", tone: .warning, action: .continueTask))
+        XCTAssertEqual(restored.bubble, .status(label: "Paused · Result unclear", detail: "Chrome is still open.", tone: .warning, action: .continueTask))
 
         var asking = HUDState()
         asking.apply(LabEvent(.asked, run: 2, note: "Which folder?"))
         let answering = makePresentation(hud: asking, talking: true, voiceActivity: .speaking)
-        XCTAssertEqual(answering.vikiMood, .listening)
         XCTAssertEqual(answering.bubble, .status(label: "Listening", detail: "Which folder?", tone: .accent, action: nil))
 
         let transcribingAnswer = makePresentation(hud: asking, talking: true, voiceActivity: .transcribing)
-        XCTAssertEqual(transcribingAnswer.vikiMood, .thinking)
-        XCTAssertEqual(transcribingAnswer.activity, .loadingDots(tone: .accent))
+        XCTAssertEqual(transcribingAnswer.activity, .thinking)
         XCTAssertEqual(transcribingAnswer.bubble, .status(label: "Transcribing", detail: nil, tone: .accent, action: nil))
 
         var planning = HUDState()
         planning.apply(LabEvent(.instruction, run: 3, note: "Open Notes"))
         let activeTask = makePresentation(hud: planning, talking: true, voiceActivity: .speaking)
-        XCTAssertEqual(activeTask.vikiMood, .thinking)
-        XCTAssertEqual(activeTask.activity, .loadingDots(tone: .accent))
+        XCTAssertEqual(activeTask.activity, .thinking)
         XCTAssertEqual(activeTask.bubble, .status(label: "Thinking", detail: "“Open Notes”", tone: .accent, action: nil))
     }
 

@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest a capability or improvement for Open Voice Cursor
+about: Suggest a capability or improvement for Glance
 title: "feat(<scope>): "
 labels: enhancement
 assignees: ""
@@ -12,7 +12,7 @@ What problem are you trying to solve, or what workflow is blocked?
 
 ## Proposed Solution
 
-Describe how this should work in Open Voice Cursor.
+Describe how this should work in Glance.
 
 ## Safety and Privacy Considerations
 

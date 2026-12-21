@@ -3,48 +3,13 @@ import SwiftUI
 
 /// Adaptive frosted-glass palette shared by the floating pill and lower status bubble.
 enum HUDGlassStyle {
-    static let pillHeight: CGFloat = 34
-    static let bubbleGap: CGFloat = 6
-    static let bubbleCornerRadius: CGFloat = 12
-
-    static func tint(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 40 / 255, green: 40 / 255, blue: 44 / 255).opacity(0.76)
-            : Color(red: 250 / 255, green: 250 / 255, blue: 252 / 255).opacity(0.84)
-    }
-
-    static func ring(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.16) : .black.opacity(0.11)
-    }
-
-    static func divider(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.18) : .black.opacity(0.10)
-    }
-
-    static func buttonFill(_ scheme: ColorScheme, hovered: Bool, emphasized: Bool = false) -> Color {
-        if emphasized {
-            return scheme == .dark
-                ? Color.white.opacity(hovered ? 0.20 : 0.14)
-                : Color.black.opacity(hovered ? 0.11 : 0.06)
-        }
-        return scheme == .dark
-            ? Color.white.opacity(hovered ? 0.15 : 0.08)
-            : Color.black.opacity(hovered ? 0.09 : 0.045)
-    }
-
-    static func glyph(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 238 / 255, green: 238 / 255, blue: 242 / 255)
-            : Color(red: 30 / 255, green: 30 / 255, blue: 32 / 255)
-    }
-
     static func toneColor(_ tone: HUDTone) -> Color {
         switch tone {
-        case .accent: return Color(nsColor: .systemBlue)
+        case .accent: return .white
         case .warning: return Color(nsColor: .systemOrange)
         case .success: return Color(nsColor: .systemGreen)
         case .danger: return Color(nsColor: .systemRed)
-        case .neutral: return Color.secondary
+        case .neutral: return .white.opacity(0.8)
         }
     }
 }
@@ -59,51 +24,19 @@ extension View {
 private struct HUDGlassModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.visiPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var solid
 
     func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let base = dark ? Color(white: 0.055) : Color.white
         content
-            .background(HUDGlassStyle.tint(scheme), in: shape)
+            .background(palette.wash.opacity(dark ? 0.29 : 0.12), in: shape)
+            .background(base.opacity(solid ? 1 : 0.93), in: shape)
             .background(.ultraThinMaterial, in: shape)
-            .overlay(shape.strokeBorder(HUDGlassStyle.ring(scheme), lineWidth: 0.5))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.36 : 0.14), radius: 10, y: 5)
-    }
-}
-
-/// Pill outline rendered via `Path` so `.ultraThinMaterial` clips cleanly without edge artifacts.
-struct HUDPillShape: InsettableShape {
-    var inset: CGFloat = 0
-
-    func path(in rect: CGRect) -> Path {
-        let box = rect.insetBy(dx: inset, dy: inset)
-        guard box.width > 0, box.height > 0 else { return Path() }
-        return Path(roundedRect: box, cornerRadius: min(box.width, box.height) / 2, style: .circular)
-    }
-
-    func inset(by amount: CGFloat) -> HUDPillShape {
-        var copy = self
-        copy.inset += amount
-        return copy
-    }
-}
-
-/// Rounded rectangle rendered via `Path` so `.ultraThinMaterial` clips cleanly without edge artifacts.
-struct HUDRoundedRectShape: InsettableShape {
-    var cornerRadius: CGFloat = HUDGlassStyle.bubbleCornerRadius
-    var inset: CGFloat = 0
-
-    func path(in rect: CGRect) -> Path {
-        let box = rect.insetBy(dx: inset, dy: inset)
-        guard box.width > 0, box.height > 0 else { return Path() }
-        let half = min(box.width, box.height) / 2
-        let radius = max(0, min(cornerRadius - inset, half))
-        let style: RoundedCornerStyle = radius >= half - 0.5 ? .circular : .continuous
-        return Path(roundedRect: box, cornerRadius: radius, style: style)
-    }
-
-    func inset(by amount: CGFloat) -> HUDRoundedRectShape {
-        var copy = self
-        copy.inset += amount
-        return copy
+            .overlay(shape.strokeBorder(palette.selected.opacity(dark ? 0.62 : 0.75), lineWidth: 0.85))
+            .shadow(color: palette.first.opacity(dark ? 0.18 : 0.12), radius: 7, y: 1)
+            .shadow(color: .black.opacity(0.21), radius: 4, y: 2)
     }
 }
 
@@ -171,29 +104,38 @@ struct HUDHoverCursorArea: NSViewRepresentable {
     }
 }
 
-/// A 24-point circular icon button on the floating pill.
+/// An active control picks up the same two colors as Visi's face.
 struct HUDCircleButton<Icon: View>: View {
     let label: String
     var hint: String? = nil
-    var tintFill: Color? = nil
-    var isDisabled: Bool = false
+    var selected = false
+    var isDisabled = false
     var onHover: (Bool) -> Void = { _ in }
     let action: () -> Void
     @ViewBuilder let icon: () -> Icon
 
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.visiPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             icon()
-                .frame(width: 24, height: 24)
-                .background(backgroundFill, in: Circle())
+                .foregroundStyle(selected ? Color(white: 0.08) : .white)
+                .frame(width: 32, height: 32)
+                .background {
+                    if selected {
+                        Circle().fill(palette.selected)
+                            .shadow(color: palette.last.opacity(0.4), radius: 4)
+                    }
+                    Circle().fill(.white.opacity(hovering ? 0.16 : 0))
+                }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.42 : 1)
+        .opacity(isDisabled ? 0.40 : 1)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
         .overlay {
             if !isDisabled {
                 HUDHoverCursorArea { inside in
@@ -202,96 +144,35 @@ struct HUDCircleButton<Icon: View>: View {
                 }
             }
         }
+        .help(label)
         .accessibilityLabel(label)
         .accessibilityHint(hint ?? "")
     }
+}
 
-    private var backgroundFill: Color {
-        if let tintFill {
-            return tintFill.opacity(hovering ? 0.30 : 0.20)
-        }
-        return HUDGlassStyle.buttonFill(scheme, hovered: hovering)
+struct VisiMicBadge: View {
+    @Environment(\.visiPalette) private var palette
+
+    var body: some View {
+        Image(systemName: "mic.fill")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.black)
+            .frame(width: 21, height: 21)
+            .background(palette.selected, in: Circle())
+            .overlay(Circle().strokeBorder(.black.opacity(0.32), lineWidth: 1))
+            .shadow(color: .black.opacity(0.27), radius: 2, y: 1)
+            .accessibilityLabel("Hands-free microphone on")
     }
 }
 
-/// Crisp vector microphone glyph: active microphone when unmuted, red slashed microphone when muted.
-struct HUDMicIcon: View {
-    let active: Bool
-    let holding: Bool
-    let pending: Bool
-    @Environment(\.colorScheme) private var scheme
+struct VisiSendIcon: View {
+    @Environment(\.visiPalette) private var palette
 
     var body: some View {
-        Group {
-            if pending {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(HUDGlassStyle.glyph(scheme))
-            } else if active {
-                liveMic
-            } else {
-                mutedMic
-            }
-        }
-        .frame(width: 14, height: 14)
-        .accessibilityHidden(true)
-    }
-
-    private var liveMic: some View {
-        Canvas { context, size in
-            let scale = min(size.width, size.height) / 14.4
-            context.scaleBy(x: scale, y: scale)
-            let color = holding ? Color(nsColor: .systemOrange) : HUDGlassStyle.glyph(scheme)
-            let stroke = StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
-
-            let capsule = Path(roundedRect: CGRect(x: 4.8, y: 1.2, width: 4.8, height: 8.1), cornerRadius: 2.4)
-            context.stroke(capsule, with: .color(color), style: stroke)
-
-            var cradle = Path()
-            cradle.move(to: CGPoint(x: 2.61, y: 5.79))
-            cradle.addLine(to: CGPoint(x: 2.61, y: 6.81))
-            cradle.addCurve(to: CGPoint(x: 7.2, y: 11.4), control1: CGPoint(x: 2.61, y: 9.342), control2: CGPoint(x: 4.668, y: 11.4))
-            cradle.addCurve(to: CGPoint(x: 11.79, y: 6.81), control1: CGPoint(x: 9.732, y: 11.4), control2: CGPoint(x: 11.79, y: 9.342))
-            cradle.addLine(to: CGPoint(x: 11.79, y: 5.79))
-            cradle.move(to: CGPoint(x: 7.2, y: 11.4))
-            cradle.addLine(to: CGPoint(x: 7.2, y: 13.2))
-            context.stroke(cradle, with: .color(color), style: stroke)
-        }
-    }
-
-    private var mutedMic: some View {
-        Canvas { context, size in
-            let scale = min(size.width, size.height) / 12.0
-            context.scaleBy(x: scale, y: scale)
-            let color = Color(nsColor: .systemRed)
-            let stroke = StrokeStyle(lineWidth: 0.9, lineCap: .round, lineJoin: .round)
-
-            var path = Path()
-            // Top of mic capsule
-            path.move(to: CGPoint(x: 8, y: 3.15))
-            path.addLine(to: CGPoint(x: 8, y: 3))
-            path.addCurve(to: CGPoint(x: 6, y: 1), control1: CGPoint(x: 8, y: 1.895), control2: CGPoint(x: 7.105, y: 1))
-            path.addCurve(to: CGPoint(x: 4, y: 3), control1: CGPoint(x: 4.895, y: 1), control2: CGPoint(x: 4, y: 1.895))
-            path.addLine(to: CGPoint(x: 4, y: 5.5))
-            // Bottom of mic capsule
-            path.move(to: CGPoint(x: 4.52, y: 7.095))
-            path.addCurve(to: CGPoint(x: 6, y: 7.75), control1: CGPoint(x: 4.885, y: 7.5), control2: CGPoint(x: 5.415, y: 7.75))
-            path.addCurve(to: CGPoint(x: 8, y: 5.75), control1: CGPoint(x: 7.105, y: 7.75), control2: CGPoint(x: 8, y: 6.855))
-            path.addLine(to: CGPoint(x: 8, y: 5.5))
-            // Outer cradle (split around diagonal slash)
-            path.move(to: CGPoint(x: 3.39, y: 8.475))
-            path.addCurve(to: CGPoint(x: 6, y: 9.5), control1: CGPoint(x: 4.075, y: 9.11), control2: CGPoint(x: 4.99, y: 9.5))
-            path.addCurve(to: CGPoint(x: 9.825, y: 5.675), control1: CGPoint(x: 8.11, y: 9.5), control2: CGPoint(x: 9.825, y: 7.785))
-            path.addLine(to: CGPoint(x: 9.825, y: 4.825))
-            path.move(to: CGPoint(x: 2.175, y: 4.825))
-            path.addLine(to: CGPoint(x: 2.175, y: 5.675))
-            path.addCurve(to: CGPoint(x: 2.475, y: 7.165), control1: CGPoint(x: 2.175, y: 6.205), control2: CGPoint(x: 2.28, y: 6.705))
-            // Stem + diagonal slash
-            path.move(to: CGPoint(x: 6, y: 9.5))
-            path.addLine(to: CGPoint(x: 6, y: 11))
-            path.move(to: CGPoint(x: 10.035, y: 1.42))
-            path.addLine(to: CGPoint(x: 1.965, y: 9.495))
-            context.stroke(path, with: .color(color), style: stroke)
-        }
+        Image(systemName: "arrow.up")
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(.black)
+            .frame(width: 30, height: 30)
+            .background(palette.selected, in: Circle())
     }
 }

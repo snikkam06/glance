@@ -161,7 +161,7 @@ struct FocusReturn {
 
     init(sentAt: Double) { deadline = sentAt + Self.limit }
 
-    /// `held`: Open Voice Cursor still has the keyboard. `checkedAt`: time up to which the newest picture is known to be current.
+    /// `held`: Glance still has the keyboard. `checkedAt`: time up to which the newest picture is known to be current.
     mutating func check(now: Double, held: Bool, checkedAt: Double) -> Verdict {
         returnedAt = held ? nil : returnedAt ?? now
         if let returnedAt, checkedAt >= returnedAt + Self.settle { return .confirmed }
@@ -170,7 +170,7 @@ struct FocusReturn {
 }
 
 /// Main display at up to 30 frames a second, so the result of a click is seen soon after it is drawn. Captured at native
-/// size and scaled to a long edge of 1280, without the pointer or Open Voice Cursor's own windows.
+/// size and scaled to a long edge of 1280, without the pointer or Glance's own windows.
 public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var newest: LiveFrame?

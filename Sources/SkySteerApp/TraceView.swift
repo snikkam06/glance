@@ -1,5 +1,6 @@
 import AppKit
 import LiveBrain
+import Providers
 import SkySteerCore
 import SwiftUI
 
@@ -29,16 +30,33 @@ import SwiftUI
 
 /// Recent tasks, one row each. A row opens to its timeline and the export of that one task.
 struct TraceHistoryView: View {
+    @StateObject private var colors = VisiColors()
     @ObservedObject var history: TraceModel
     let export: (TraceTask) -> Void
     @State var open: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Task History").font(Theme.title).tracking(-0.4).accessibilityAddTraits(.isHeader)
+                    Text("Activity on this Mac").font(Theme.body).foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                VisiAvatar(activity: .resting, size: 66, animate: false)
+            }
+            .padding(.horizontal, Theme.edge)
+            .padding(.vertical, 8)
+            .background(WaveBackdrop())
+            Divider()
             if history.tasks.isEmpty {
-                Text(history.loaded ? "No tasks yet. Each task you send is listed here." : "Reading the local log…")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 6) {
+                    Text(history.loaded ? "No tasks yet" : "Reading the local log…").font(Theme.heading)
+                    if history.loaded {
+                        Text("Send a task to see its steps and timing here.").font(Theme.body).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -58,8 +76,11 @@ struct TraceHistoryView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(.caption).foregroundStyle(.secondary)
-            .padding(10)
+            .padding(.horizontal, Theme.edge).padding(.vertical, 12)
         }
+        .background(Theme.background)
+        .modifier(VisiTheme(colors: colors))
+        .foregroundStyle(Theme.text)
         .frame(minWidth: 460, idealWidth: 540, maxWidth: .infinity, minHeight: 320, idealHeight: 520, maxHeight: .infinity)
     }
 }
@@ -78,7 +99,7 @@ struct TraceRow: View {
                         .frame(width: 10)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(TraceText.date(task)).monospacedDigit()
+                            Text(TraceText.date(task)).font(Theme.heading).monospacedDigit()
                             Text(TraceText.mode(task.mode)).font(.caption).foregroundStyle(.secondary)
                         }
                         Text(TraceText.actions(task)).font(.caption).foregroundStyle(.secondary)
@@ -96,11 +117,12 @@ struct TraceRow: View {
             .accessibilityHint(isOpen ? "Hides the timeline." : "Shows the timeline.")
             if isOpen { details }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, Theme.edge).padding(.vertical, 13)
+        .background(isOpen ? Theme.surface : .clear)
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 6) {
             if task.isOlderLog {
                 Text("From an older log. Times start after the wait for focus, the date is estimated, and a normal end was not recorded.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -108,21 +130,23 @@ struct TraceRow: View {
             ForEach(Array(TraceText.timeline(task).enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(TraceText.seconds(line.ms)).monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+                    Circle().fill(Theme.accent).frame(width: 5, height: 5).accessibilityHidden(true)
                     Text(line.text).fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.caption)
                 .accessibilityElement(children: .combine)
             }
-            Button("Export This Task…", action: export).controlSize(.small).padding(.top, 4)
+            Button("Export This Task…", action: export).buttonStyle(PillButtonStyle()).padding(.top, 6)
         }
         .padding(.leading, 18)
     }
 
     private var tint: Color {
         switch task.outcome {
-        case .failed: return .red
-        case .stopped, .unverified, .asked: return .orange
-        case .finished, .noAction, .previewed, .running: return .primary
+        case .failed: return Theme.error
+        case .stopped, .unverified, .asked: return Theme.warning
+        case .finished: return Theme.success
+        case .noAction, .previewed, .running: return Theme.text
         case .replaced, .unknown: return .secondary
         }
     }
@@ -197,6 +221,7 @@ enum TraceText {
     }
 
     static func timeline(_ task: TraceTask) -> [Line] {
+        var sentSpeeds: [Double: String] = [:]
         var lines: [Line] = [], sentAt: [Double: Double] = [:], numbers: [Double: Int] = [:], count = 0, heard = false
         func add(_ event: TraceEvent, _ text: String, at ms: Double? = nil) { lines.append(Line(ms: ms ?? event.ms, text: text)) }
         for event in task.events {
@@ -221,11 +246,18 @@ enum TraceText {
             case "speech_released": add(event, "Heard no words and went on")
             case "request_sent":
                 sentAt[key] = event.ms
-                add(event, "\(request) sent")
+                let stage = event.word("phase").map { " · " + $0.capitalized } ?? ""
+                let effort = event.word("effort").map { " · " + $0.capitalized + " effort" } ?? ""
+                let tier = event.word("sent_tier")
+                sentSpeeds[key] = tier.map { $0 == "omitted" ? "Speed omitted" : ServiceSpeed.reported($0) }
+                add(event, "\(request) sent" + stage + effort + (sentSpeeds[key].map { " · " + $0 } ?? ""))
             case "request_retried": add(event, "\(request) had to be sent again: \(reason)")
             case "transport_fallback": add(event, "\(request) goes over HTTPS instead: \(reason)")
             case "first_output": add(event, "\(request): first output" + (sentAt[key].map { " after " + seconds(event.ms - $0) } ?? ""))
-            case "response_done": add(event, "\(request) complete")
+            case "response_done":
+                let actual = event.word("tier").map { ServiceSpeed.reported($0) }
+                let label = actual.map { " · " + $0 + (sentSpeeds[key] != nil && sentSpeeds[key] != $0 ? " (tier differs)" : "") }
+                add(event, "\(request) complete" + (label ?? ""))
             case "request_failed": add(event, "\(request) failed: \(event.word("failure").map(name) ?? "unknown reason")")
             case "stream_cancelled": add(event, "\(request) cancelled: \(reason)")
             case "command_executed":
@@ -242,6 +274,8 @@ enum TraceText {
             case "no_command": add(event, "Reply had nothing to do: \(reason)")
             case "approval_asked": add(event, "Asked for your approval")
             case "approval_answered": add(event, event.flag("allowed") == true ? "You allowed it" : "Not approved")
+            case "strategy_started": add(event, "Requested a background goal check")
+            case "strategy_used": add(event, "Included the goal check in the next decision")
             case "checking_result": add(event, "Checking the result on a new picture")
             case "stuck_pushed_back": add(event, "Said it was stuck; asked to try another way" + (event.word("effort").map { ", effort \($0)" } ?? ""))
             case "looked_closer": add(event, "Looked at a part of the screen closely")

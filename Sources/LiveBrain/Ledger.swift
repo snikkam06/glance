@@ -12,6 +12,7 @@ struct ActionRecord: Equatable {
 
 /// What a task was asked and what it has really done. It outlives an interruption, so going on never starts over.
 struct Ledger {
+    var work = AdaptiveWork()
     private(set) var instructions: [String] = []
     private(set) var actions: [ActionRecord] = []
 

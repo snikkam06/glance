@@ -4,31 +4,35 @@ This guide covers the first task, using a local model, voice and controls, known
 
 ## First task
 
-You need your own OpenAI API key with billing and access to an image-capable model, or an OpenAI-compatible local model server on this Mac (see [Use a local model](#use-a-local-model)). For OpenAI, the default is `gpt-6.1-terra`. Under **Connect a Model** in the setup window you can pick GPT-6.1 Terra, GPT-6.2 Sol or GPT-6.3 Astra, or choose **Other…** and type another model. Model checks and warm-up requests send synthetic images and can incur charges before your first task.
+Choose **ChatGPT** to use a supported subscription with usage sharing enabled. **API key** uses separate API billing. You can also [use a local model](#use-a-local-model) for typed tasks. Model checks and warm-up requests use synthetic images and can count toward your plan or API usage.
 
 **Execute controls your Mac for real and does not ask before each step.** A step can send, delete or buy something. Start with a blank document, and hide private windows and notifications: each planning turn sends a screenshot of your main display to your chosen model provider.
 
-1. Under **Allow Mac Access**, choose **Allow** for **Screen Recording** and **Accessibility**, before pasting your key. macOS may ask to quit and reopen Open Voice Cursor, which clears a pasted key that has not been checked yet.
-2. Paste your key, choose **Check Model**, and wait for **Connected**.
-3. Read the lines above **Start Now** and choose **Start Now**. The floating capsule then shows a keyboard, a microphone and an ✕ button, and says how to talk. The microphone stays closed until you do. Move the mouse or press a key once, so Open Voice Cursor knows it can notice you.
+1. Under **Allow Mac Access**, choose **Allow** for **Screen Recording** and **Accessibility**, before pasting your key. macOS may ask to quit and reopen Glance, which clears a pasted key that has not been checked yet.
+2. Choose **Continue with ChatGPT** and sign in, or enter the credentials for your chosen provider. Choose **Check Model** if shown.
+3. Read the lines above **Start Now** and choose **Start Now**. Click Visi to start hands-free listening. Click again to turn it off. Hover over the face for the keyboard, microphone, Stop and End Session buttons. Right-click the face to pin or unpin the controls. The microphone stays closed until you turn it on. Move the mouse or press a key once, so Glance knows it can notice you.
 4. Bring a blank TextEdit document to the front on your main display and choose the keyboard button, **Type a task**, on the capsule.
-5. Enter `Type hello in the document.` and press **Send**.
+5. Enter `Type hello in the document.` and press Return or click the Send arrow.
 
-Choose **End Session**, the ✕ button on the capsule, to turn Execute off and stop screen capture, or **Quit Open Voice Cursor** to exit. Open Voice Cursor never starts Execute by itself: after a changed key, model, reasoning effort or permission, or an ended session, you start it again with **Start Now** on the capsule, which stays on screen, or in **Settings…**.
+Choose **End Session**, the ✕ button on the capsule, to turn Execute off and stop screen capture, or **Quit Glance** to exit. Glance never starts Execute by itself: after a changed key, model, reasoning effort or permission, or an ended session, you start it again with **Start Now** on the capsule, which stays on screen, or in **Settings…**.
 
 ### Building from source
 
 The three commands are in the [README](../README.md#build-from-source). Building from source needs **macOS 14+** with **Swift 5.10+**. It has been built and tested with Swift 6.3 and 6.4 (Xcode 26 and 27); older versions are untested. Install Xcode Command Line Tools with `xcode-select --install` if needed.
 
-`CODESIGN_IDENTITY=-` uses ad-hoc signing so the build does not pick up an existing signing certificate from your keychain. The script builds, signs, verifies, and opens `dist/try/Open Voice Cursor.app` with `OPENAI_API_KEY` cleared from the launch environment. Look for the cursor icon in the menu bar. If Open Voice Cursor is already running, choose **Quit Open Voice Cursor** first. To keep permissions across rebuilds with a personal local certificate, see [Keeping permissions across rebuilds](#keeping-permissions-across-rebuilds).
+`CODESIGN_IDENTITY=-` uses ad-hoc signing so the build does not pick up an existing signing certificate from your keychain. The script builds, signs, verifies, and opens `dist/try/Glance.app` with `OPENAI_API_KEY` cleared from the launch environment. Look for the wave icon in the menu bar. If Glance is already running, choose **Quit Glance** first. To keep permissions across rebuilds with a personal local certificate, see [Keeping permissions across rebuilds](#keeping-permissions-across-rebuilds).
 
 ## Voice and controls
 
 **To speak a task**, hold **Right Command**, speak, and let go. The microphone is open only while you hold the key, and letting go ends the sentence. The first time, macOS asks for microphone access: allow it, then hold the key again. A tap does nothing, and Right Command still works in shortcuts, which drop what you were saying.
 
-For **hands-free**, press Right Command twice, or choose the microphone button in the capsule or **Talk** in the menu bar. The microphone then stays open, everything it hears streams to OpenAI, and OpenAI hears where each sentence ends, so a short pause in the middle of one does not cut it. Holding the key does nothing more. The same button or double press, or **Stop Talking** in the menu bar, turns it off. Every session starts with hands-free off.
+For **hands-free**, click Visi, press Right Command twice, choose the microphone button or choose **Talk** in the menu bar. Do the same again to turn it off. Each session starts with hands-free off.
 
-The capsule shows **Listening** while you speak and **Transcribing** while your words are turned into text. Speech is streamed to OpenAI Realtime transcription, which detects the language, so you can speak or type in English, Chinese, Spanish or a mix. The languages and keyboards set up on your Mac and the names of open apps go with it as hints, so app names are easier to get right. The interface is in English. A running task stops its input as soon as you start speaking. Open Voice Cursor plans and acts only once your sentence is complete. When no words were heard, the task goes on by itself from a new picture.
+Visi nods with your voice while **Listening**. In hands-free mode the lower status label disappears. A small microphone badge shows when the microphone is on, and the controls follow the colors of the face. Questions, important notices and recovery actions still appear. Check the last response’s speed in Settings. Apple Speech transcribes on this Mac. If recognition fails or microphone access is denied, click Visi to type. Use the microphone button to retry voice. With **Act while speaking** enabled, stable navigation can start early and partial text and selected screenshots may go to OpenAI. Audio stays on this Mac.
+
+During Execute, Visi follows the pointer, looks toward upcoming clicks and glances at the typing field when Accessibility can locate it. Speaking brings its attention back to you. The face stays visible during long actions. Visi varies its gestures, reacts to corrections and retries, and gradually settles back to its resting mood. Stop or End Session resets that mood.
+
+On ordinary OpenAI task turns, the model can suggest one expression and an optional gesture within its reply. This adds no separate request. The suggestion cannot issue commands. Visi also reacts locally when the model sends no suggestion. An open text answer uses the speaking animation without playing sound. Right-click the face in Settings or on the floating panel to try **Preview Expression** or **Preview Gesture**. A preview lasts four seconds or until activity changes. Hover for details. With **Reduce Motion** on, each state keeps a still image and a text label. Use **Esc** to pause immediately.
 
 If another app already uses Right Command, choose **Change** next to **Talk Key** in **Settings…** and press the key you want: the right Command, Option, Control or Shift, or the left Option or Control. It works at once and is remembered.
 
@@ -37,36 +41,36 @@ The task, the microphone and the session end separately:
 | To do this | Use this |
 | --- | --- |
 | Take over | Press **Esc**. Input stops at once and the task pauses with what it has done. Clicking, dragging, scrolling, typing in another app and moving the mouse do not pause it. **Esc** also drops a sentence you are still saying. |
-| Go on after taking over | **Continue**. Open Voice Cursor looks at the screen as it is now and does not repeat what it already sent. |
+| Go on after taking over | **Continue**. Glance looks at the screen as it is now and does not repeat what it already sent. |
 | Add to or correct a task | The keyboard button, now **Add to task**, pauses it while you type. Or hold **Right Command** and say it. |
-| Stop a task by button | **Stop** in the menu bar. The task is over, the microphone and session stay. |
+| Stop a task by button | Choose the square Stop button next to Visi or **Stop** in the menu bar. This leaves the session and microphone settings alone. |
 | Stop a task by voice or text | Say or type it in your own words. Input pauses as soon as you start speaking. Ending the task takes a reply from the model, which tells stopping the work from pressing a Cancel button. Use **Esc** or **Stop** when it must not depend on that. |
-| Turn hands-free off | The microphone button, Right Command twice or **Stop Talking** in the menu bar. The microphone closes at once; a sentence you were saying is still carried out, except words begun in about the last half second, which OpenAI has not yet recognized as speech. It stays off until you turn it on again. |
+| Turn hands-free off | The microphone button, Right Command twice or **Stop Talking** in the menu bar. Use **Stop** separately to end a running task. |
 | Turn Execute off | **End Session**. |
 | Try faster replies | With GPT-6.1 Terra, set [**Effort**](setup.md#reasoning-effort) under **Connect a Model** in **Settings…** to `none`. It skips reasoning and may make more mistakes. |
 
-Ask about what is on the screen, such as "Summarize this page", and the answer appears in a bubble next to what it is about, or under the capsule when it is about nothing on the screen. Long answers scroll, and right-click copies. Open Voice Cursor takes notes as it scrolls through a long page and answers from them. The bubble stays until you close it with the button that appears when you point at it, the next task begins or the session ends.
+Ask about what is on the screen, such as "Summarize this page", and the answer appears in a bubble next to what it is about, or under the capsule when it is about nothing on the screen. Long answers scroll, and right-click copies. Glance takes notes as it scrolls through a long page and answers from them. The bubble stays until you close it with the button that appears when you point at it, the next task begins or the session ends.
 
-**Done** means that a picture taken after the last step, or the text field itself, showed the result. Otherwise the status under the capsule says **No Action**, **Not Verified**, **Question**, or **Failed** and why. Only **Done** goes away by itself, after 2 seconds. The final look only looks: it never sends input.
+**Done** means that a picture taken after the last step, or the text field itself, showed the result. Otherwise the status under the capsule says **No Action**, **Unconfirmed**, **Question**, or **Failed** and why. Hover over **Unconfirmed** to see the explanation and **Continue**. Only **Done** goes away by itself, after 2 seconds. The final look only looks: it never sends input.
 
 ## Known limits
 
 - **Hands-free hears the room.** With music, a video or other people talking nearby, it can still take their words for an instruction; use the talk key there.
-- **A keychain prompt after each rebuild.** A build signed without an Apple team identity, as with `CODESIGN_IDENTITY=-`, counts as a new app to the keychain. Once you have saved a key, macOS asks for your login keychain password at the first launch after a rebuild, and Open Voice Cursor shows no window until you answer. **Always Allow** stops the prompt for that build.
+- **A keychain prompt after each rebuild.** A build signed without an Apple team identity, as with `CODESIGN_IDENTITY=-`, counts as a new app to the keychain. Once you have saved a key, macOS asks for your login keychain password at the first launch after a rebuild, and Glance shows no window until you answer. **Always Allow** stops the prompt for that build.
 - **Voice needs more models.** The talk key uses `gpt-live-transcribe` and hands-free `gpt-transcribe`, which **Check Model** does not test. Your OpenAI key needs access to it as well as to the task model. Typed tasks work without it.
 
 ## Everyday controls
 
-- **Start another task:** Choose **Type a Task** from the floating panel or the menu-bar cursor icon, or reopen Open Voice Cursor from Finder or Spotlight. During a session, reopening Open Voice Cursor jumps straight to the task field when no task is running and hands-free is off.
+- **Start another task:** Choose **Type a Task** from the floating panel or the menu-bar wave icon, or reopen Glance from Finder or Spotlight. During a session, reopening Glance jumps straight to the task field when no task is running and hands-free is off.
 - **Close the input field without losing text:** Press **Esc** to close the task field while keeping your draft.
-- **Settings and session lifecycle:** **Settings…** stays in the menu-bar cursor menu. Choose **End Session** on the capsule or in **Settings…** to stop screen capture. The capsule stays, with **Start Now** to begin again. **Stop** in the menu bar interrupts an active task while keeping the session open.
+- **Settings and session lifecycle:** **Settings…** stays in the menu bar. Choose **End Session** on the capsule or in **Settings…** to stop screen capture. The capsule stays, with **Start Now** to begin again. **Stop** in the menu bar interrupts an active task while keeping the session open.
 - **Pause, continue, stop:** See [Voice and controls](#voice-and-controls) for what each control ends and what it keeps.
 
 ## Use a local model
 
 **Experimental.** Typed instructions only; voice is off with a local model even if an OpenAI key is saved. Tested with `mlx-vlm` 0.8.5 serving `mlx-community/Qwen3-VL-4B-Instruct-4bit` on a 24 GB Apple M5, where it passes a 10-target click test in 22 s but fails tasks that need planning several steps.
 
-Open Voice Cursor can talk to a local server on this Mac that speaks the OpenAI-compatible streaming Chat Completions API (`POST http://127.0.0.1:<port>/v1/chat/completions`), such as `mlx-vlm`, LM Studio, Ollama, or llama.cpp. Screenshots and instructions are sent directly to the local server you chose on this Mac; Open Voice Cursor never reads an OpenAI key or connects to OpenAI while **Local model** is selected. Because the local server is outside Open Voice Cursor, what that server logs or forwards is controlled by how you configure it.
+Glance can talk to a local server on this Mac that speaks the OpenAI-compatible streaming Chat Completions API (`POST http://127.0.0.1:<port>/v1/chat/completions`), such as `mlx-vlm`, LM Studio, Ollama, or llama.cpp. Screenshots and instructions are sent directly to the local server you chose on this Mac; Glance never reads an OpenAI key or connects to OpenAI while **Local model** is selected. Because the local server is outside Glance, what that server logs or forwards is controlled by how you configure it.
 
 1. Start an OpenAI-compatible Chat Completions server on `127.0.0.1` with a vision-capable model loaded, for example:
 
@@ -89,6 +93,8 @@ defaults write io.github.withalignai.skysteer localModel my-vision-model
 ```
 
 ## Reasoning effort
+
+For ChatGPT sessions, turn on [**Adaptive reasoning**](live-mode.md#adaptive-reasoning) in Settings before starting Execute to let the model raise effort for planning, review and recovery. Leave it off to keep the previous behavior. The switch is independent of Live Mode.
 
 Set **Effort** under **Connect a Model** (with **OpenAI** selected) in **Settings…** to choose how much the model reasons during tasks. The setting changes one request field, `reasoning.effort`, and the picker shows the values that field takes. It offers only the values the chosen model's [OpenAI model page](https://developers.openai.com/api/docs/models) lists:
 
@@ -127,31 +133,31 @@ If you want macOS to keep permissions across rebuilds without touching a company
 CODESIGN_IDENTITY="SkySteer Local Development" Scripts/try.sh
 ```
 
-- When switching from ad-hoc signing to a certificate for the first time, remove the old Open Voice Cursor entry in **System Settings → Privacy & Security** and grant permissions once more. Subsequent rebuilds with that certificate keep them.
+- When switching from ad-hoc signing to a certificate for the first time, remove the old Glance entry in **System Settings → Privacy & Security** and grant permissions once more. Subsequent rebuilds with that certificate keep them.
 - Note: if you run `Scripts/try.sh` or `Scripts/package.sh` with `CODESIGN_IDENTITY` unset, packaging auto-detects the first valid **SkySteer Local Development**, **Apple Development**, or **Developer ID Application** certificate in your keychain before falling back to ad-hoc signing (`-`). Keep `CODESIGN_IDENTITY=-` (or your personal `SkySteer Local Development` name) when you do not want auto-detection.
 
 ## Troubleshooting permissions
 
-Open **System Settings → Privacy & Security** and check the entry for the Open Voice Cursor bundle you built (for `Scripts/try.sh`, that is `dist/try/Open Voice Cursor.app`). If macOS asks for a restart, quit and reopen Open Voice Cursor, then check the permission again.
+Open **System Settings → Privacy & Security** and check the entry for the Glance bundle you built (for `Scripts/try.sh`, that is `dist/try/Glance.app`). If macOS asks for a restart, quit and reopen Glance, then check the permission again.
 
 | Permission | Symptom | What to do |
 | --- | --- | --- |
-| **Screen Recording** *(Screen & System Audio Recording on some Macs)* | Execute cannot start | Allow Open Voice Cursor to capture the display, then retry **Start Now**. If it is already enabled, quit and reopen Open Voice Cursor. |
-| **Accessibility** | Execute cannot start, or a task stops because Open Voice Cursor has not seen your mouse or keyboard | Enable Open Voice Cursor in **Accessibility**, then retry **Start Now**. After **Start Now**, move the mouse or press a key once before the first task. |
-| **Microphone** | Holding the talk key or hands-free does nothing | Allow Open Voice Cursor in **Microphone**, check the selected sound input, or use **Type a Task**. |
+| **Screen Recording** *(Screen & System Audio Recording on some Macs)* | Execute cannot start | Allow Glance to capture the display, then retry **Start Now**. If it is already enabled, quit and reopen Glance. |
+| **Accessibility** | Execute cannot start, or a task stops because Glance has not seen your mouse or keyboard | Enable Glance in **Accessibility**, then retry **Start Now**. After **Start Now**, move the mouse or press a key once before the first task. |
+| **Microphone** | Holding the talk key or hands-free does nothing | Allow Glance in **Microphone**, check the selected sound input, or use **Type a Task**. |
 
 Turning Screen Recording or Accessibility off ends Execute. Turning it on again does not start it: choose **Start Now**.
 
 ## Check Model and Gatekeeper
 
-`Scripts/try.sh` ignores your shell’s `OPENAI_API_KEY`. If you launch Open Voice Cursor another way and it inherits that variable, Open Voice Cursor can use it when the key field is empty. **Forget Key** ends the session, clears the pasted key and removes it from the Keychain, where Open Voice Cursor saves a key once it passes **Check Model**. To remove an inherited key, quit and reopen the app without that variable.
+`Scripts/try.sh` ignores your shell’s `OPENAI_API_KEY`. If you launch Glance another way and it inherits that variable, Glance can use it when the key field is empty. **Forget Key** ends the session, clears the pasted key and removes it from the Keychain, where Glance saves a key once it passes **Check Model**. To remove an inherited key, quit and reopen the app without that variable.
 
 - **Check Model fails:** For OpenAI, verify billing, access to the selected image-capable model (default `gpt-6.1-terra`), and the key pasted in the app; if your account does not have access to the default model, open **Connect a Model** in **Settings…** and enter another image-capable OpenAI model. For a local model, make sure the server is running on `127.0.0.1` at the configured port with the named vision model loaded.
 - **macOS blocks a copied app:** Build from a checkout you trust on your own Mac instead of copying an unsigned or ad-hoc bundle from elsewhere. Keep Gatekeeper enabled.
 
 ## Task History and diagnostics
 
-Choose **Task History…** from the menu-bar cursor icon to inspect recent tasks. Each row shows the date, duration, time to first real input, and how the task ended. Open a row to inspect its step timeline. Tasks from older versions may still show previews and approvals.
+Choose **Task History…** from the menu-bar wave icon to inspect recent tasks. Each row shows the date, duration, time to first real input, and how the task ended. Open a row to inspect its step timeline. Tasks from older versions may still show previews and approvals.
 
 To report a slow or failed task, choose **Export This Task…** and attach the exported file yourself. The export contains that single task only.
 
@@ -159,7 +165,7 @@ Local trace logs live in `~/Library/Logs/SkySteer/` and are never uploaded. They
 
 ### Session recordings for review
 
-To review what a task saw and did, turn on **Record Sessions for Review** in the menu bar. It is off by default, stays on across restarts once you turn it on, until you turn it off, and never uploads anything. While it is on, a small red dot marks the cloud icon on the capsule during a session. Turning it on affects only subsequent sessions or tasks; turning it off lets events already queued finish writing and records nothing new after that.
+To review what a task saw and did, turn on **Record Sessions for Review** in the menu bar. It is off by default, stays on across restarts once you turn it on, until you turn it off, and never uploads anything. While it is on, a small red dot marks Visi during a session. Turning it on affects only subsequent sessions or tasks; turning it off lets events already queued finish writing and records nothing new after that.
 
 - **Location and permissions:** Each recorded session creates a `0700` folder at `~/Library/Logs/SkySteer/recordings/<session>/` with `0600` files.
 - **What is saved:** `meta.json` (build revision, model, and matching trace filename), `events.jsonl` (typed or final spoken instructions, mid-task additions, requests, raw `model_reply` entries with every received line in `lines`/`text`, `processed_lines`, `stream_complete`, and optional `cancelled`/`failure`, `line_rejected` entries, commands with full arguments and outcomes, notes, answers, `ask_user` questions and replies, and task outcomes), and the exact JPEG bytes uploaded on each request (plus any full-resolution `inspect` crop). Earlier screenshots that a request sends again are files already saved with the request that first sent them. Audio, API keys, request headers, and environment variables are never recorded.
@@ -169,12 +175,12 @@ To review what a task saw and did, turn on **Record Sessions for Review** in the
 
 ## Building with an AI coding agent
 
-If you want a coding agent to build `dist/try/Open Voice Cursor.app` without launching it or touching keys or permissions, have it follow [AGENTS.md](../AGENTS.md#when-someone-asks-you-to-install), or paste this into an agent with access to the checked-out repository. Keep your API key out of chat.
+If you want a coding agent to build `dist/try/Glance.app` without launching it or touching keys or permissions, have it follow [AGENTS.md](../AGENTS.md#when-someone-asks-you-to-install), or paste this into an agent with access to the checked-out repository. Keep your API key out of chat.
 
 ```text
-In this Open Voice Cursor checkout, check macOS and Swift first. Read
+In this Glance checkout, check macOS and Swift first. Read
 Scripts/try.sh and Scripts/package.sh. Stop if this is an old checkout,
-Open Voice Cursor is running, or the output would replace an existing app.
+Glance is running, or the output would replace an existing app.
 Build only with:
   unset OPENAI_API_KEY SKYSTEER_LIVE_OPENAI
   CODESIGN_IDENTITY=- Scripts/package.sh --skip-cli --out "$PWD/dist/try"

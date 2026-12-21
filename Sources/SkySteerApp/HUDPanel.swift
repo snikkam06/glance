@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import LiveBrain
+import SkySteerCore
 import SwiftUI
 
 /// Places the floating pill and its lower bubble: pinned to the top of the visible area, or to the bottom after it moved
@@ -48,6 +49,8 @@ class HUDPanel: NSPanel {
 }
 
 @MainActor final class HUDController: ObservableObject {
+    let colors = VisiColors()
+    @Published var visible = true
     @Published var typing = false
     @Published var text = ""
     @Published var maxHeight: CGFloat = 600
@@ -59,6 +62,10 @@ class HUDPanel: NSPanel {
     @Published var hoveredControl: HUDControl?
     /// The "Done" status bubble has auto-dismissed after its brief display window.
     @Published var doneDismissed = false
+    /// The separate click-through window owns Glance once a pointer action is sent.
+    @Published var pointerAway = false
+    /// A local shortcut can start and finish between two display refreshes.
+    @Published var finishedAtDock = false
 }
 
 @MainActor final class HUDPanelController: NSObject, NSWindowDelegate {
@@ -68,6 +75,13 @@ class HUDPanel: NSPanel {
     private let connect: () -> Void
     private let doneDisplayDuration: TimeInterval
     let state = HUDController()
+    private var glance: GlanceCursor?
+    private var cursorHome: CGPoint {
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        // Match the tip of the bottom-trailing glyph on the 112-point live avatar.
+        let offset = 56 - GlanceGlyph.side + GlanceGlyph.inset
+        return CGPoint(x: panel.frame.midX + offset, y: top - panel.frame.maxY + HUDLayout.shadowInsets.top + 56 + offset)
+    }
     private let panel: HUDPanel
     private var watches: Set<AnyCancellable> = []
     private var bubble: AnswerBubbleController?
@@ -78,7 +92,8 @@ class HUDPanel: NSPanel {
 
     init(model: AppModel, connect: @escaping () -> Void,
          doneDisplayDuration: TimeInterval = HUDPanelController.defaultDoneDisplayDuration,
-         makePanel: (CGRect, NSWindow.StyleMask) -> HUDPanel = {
+         glanceWindow: NSPanel? = nil,
+         makePanel: @MainActor (CGRect, NSWindow.StyleMask) -> HUDPanel = {
              HUDPanel(contentRect: $0, styleMask: $1, backing: .buffered, defer: false)
          }) {
         self.model = model
@@ -87,6 +102,7 @@ class HUDPanel: NSPanel {
         panel = makePanel(CGRect(origin: .zero, size: CGSize(width: 220, height: 64)),
                           [.nonactivatingPanel, .borderless])
         super.init()
+        if let glanceWindow { glance = GlanceCursor(colors: state.colors, window: glanceWindow) }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // The pill, stop button, and lower bubble draw their own shadows cleanly.
@@ -97,7 +113,7 @@ class HUDPanel: NSPanel {
         panel.isReleasedWhenClosed = false
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.setAccessibilityLabel("Open Voice Cursor status")
+        panel.setAccessibilityLabel("Glance status")
         panel.delegate = self
         panel.place = { [weak self] size in
             let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
@@ -115,7 +131,7 @@ class HUDPanel: NSPanel {
         let maxPanelWidth = HUDLayout.maxWidth + HUDLayout.shadowInsets.leading + HUDLayout.shadowInsets.trailing
         panel.setContentSize(host.sizeThatFits(in: CGSize(width: maxPanelWidth, height: state.maxHeight)))
 
-        // Off is a state of the capsule, not its absence: without it nothing on screen would lead back to Open Voice Cursor.
+        // Off is a state of the capsule, not its absence: without it nothing on screen would lead back to Glance.
         model.$mode.combineLatest(state.$typing, state.$setupInFront).receive(on: RunLoop.main)
             .sink { [weak self] mode, typing, setup in self?.setVisible(mode == .live || typing || !setup) }
             .store(in: &watches)
@@ -124,11 +140,28 @@ class HUDPanel: NSPanel {
         model.$mode.dropFirst().filter { $0 != .live }
             .sink { [weak self] _ in
                 self?.discardTyping()
+                self?.state.pointerAway = false
+                self?.glance?.hide()
                 // A new session starts at the top again.
                 self?.place(atBottom: false)
             }
             .store(in: &watches)
         model.capsule = self
+        model.$hud.map(\.phase).removeDuplicates().sink { [weak self] phase in
+            guard let self else { return }
+            state.finishedAtDock = phase == .done && !state.pointerAway
+            guard let glance else { return }
+            switch phase {
+            case .paused, .unverified, .failed: glance.finish(home: cursorHome, pause: true)
+            case .done, .answered, .noAction, .asking: glance.finish(home: cursorHome, pause: false)
+            case .ready, .stopped, .listening: glance.hide()
+            case .planning, .checking, .blocked:
+                // A new task can start while the previous pointer is still returning.
+                if !state.pointerAway { glance.hide() }
+                return
+            }
+            state.pointerAway = false
+        }.store(in: &watches)
         model.$hud.combineLatest(model.$mode).receive(on: RunLoop.main)
             .sink { [weak self] hud, mode in self?.scheduleDoneDismiss(hud: hud, isLive: mode == .live) }
             .store(in: &watches)
@@ -184,7 +217,7 @@ class HUDPanel: NSPanel {
         cancelTyping()
     }
 
-    /// Hands the keyboard back to the app the user was in, without activating Open Voice Cursor.
+    /// Hands the keyboard back to the app the user was in, without activating Glance.
     private func yieldFocus() {
         panel.allowsKey = false
         guard panel.isKeyWindow else { return }
@@ -199,6 +232,7 @@ class HUDPanel: NSPanel {
     }
 
     private func setVisible(_ visible: Bool) {
+        state.visible = visible
         if visible {
             panel.setFrame(panel.frame, display: true)
             panel.orderFrontRegardless()
@@ -249,7 +283,6 @@ struct HUDView: View {
     let cancel: () -> Void
     var start: () -> Void = {}
 
-    @Environment(\.colorScheme) private var scheme
     @FocusState private var fieldFocused: Bool
 
     private var presentation: HUDPresentation {
@@ -270,99 +303,174 @@ struct HUDView: View {
             typing: hud.typing,
             answerOpen: hud.answerOpen,
             doneDismissed: hud.doneDismissed,
+            pointerAway: hud.pointerAway,
+            finishedAtDock: hud.finishedAtDock,
             canContinue: model.canContinue,
             hovered: hud.hoveredControl
         )
     }
 
-    var body: some View {
-        let viewModel = presentation
-        VStack(alignment: .center, spacing: HUDGlassStyle.bubbleGap) {
-            mainPill(viewModel)
-                .fixedSize()
-            if hud.typing {
-                composerBubble
-            } else if let bubble = viewModel.bubble {
-                statusBubble(bubble)
-            }
-        }
-        .padding(HUDLayout.shadowInsets)
-        .frame(maxHeight: hud.maxHeight, alignment: .top)
-        .onDisappear { hud.hoveredControl = nil }
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var pinned = false
+    @State private var preview: VisiState.Preview?
 
-    private func mainPill(_ viewModel: HUDPresentation) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                vikiBadge(viewModel)
-                if viewModel.showsLiveControls {
-                    activityView(viewModel.activity)
-                    if model.draft.provider == .openAI {
-                        Text(model.reportedSpeed ?? "Pending")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(model.speedMismatch ? Color.orange : Theme.text)
-                            .help("Requested " + model.draft.speed.label + ". Last response: " + (model.reportedSpeed ?? "pending"))
+    var body: some View {
+        let state = presentation
+        let expanded = state.showsLiveControls && (hovering || pinned || hud.typing || hud.hoveredControl != nil)
+        VStack(spacing: 5) {
+            HStack(spacing: 0) {
+                if expanded {
+                    HStack(spacing: 4) {
+                        typeControl
+                        microphoneControl(state)
                     }
-                } else {
-                    Text(model.hud.phase == .failed ? model.hud.title : "Open Voice Cursor Is Off")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
+                    .padding(4)
+                    .hudGlass(in: Capsule())
+                    .transition(wingTransition(from: .trailing))
+                }
+                agent(state)
+                    .overlay(alignment: .bottomTrailing) {
+                        if state.showsDockedCursor {
+                            GlanceGlyph(pose: .init(tip: .zero), palette: hud.colors.palette)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(alignment: state.showsDockedCursor ? .bottomLeading : .bottomTrailing) {
+                        if model.talking && !expanded {
+                            VisiMicBadge().padding(15).allowsHitTesting(false)
+                        }
+                    }
+                if expanded {
+                    HStack(spacing: 4) {
+                        stopControl
+                        endSessionControl
+                    }
+                    .padding(4)
+                    .hudGlass(in: Capsule())
+                    .transition(wingTransition(from: .leading))
                 }
             }
-            Rectangle()
-                .fill(HUDGlassStyle.divider(scheme))
-                .frame(width: 1, height: 14)
-                .accessibilityHidden(true)
-            if viewModel.showsLiveControls {
-                HStack(spacing: 4) {
-                    typeControl
-                    microphoneControl(viewModel)
-                    endSessionControl
+            .fixedSize()
+            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.08), value: expanded)
+            .zIndex(1)
+            if state.showsCaption {
+                VStack(spacing: 0) {
+                    caption(state)
+                    if let bubble = state.bubble { statusBubble(bubble, expanded: expanded) }
                 }
-            } else {
+                .hudGlass(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .padding(.top, -11)
+            } else if !state.showsLiveControls && !model.starting {
                 Button(model.canStart ? "Start Now" : "Open Settings", action: model.canStart ? start : type)
                     .buttonStyle(PillButtonStyle(kind: .primary))
-                    .help(model.canStart ? "Open Voice Cursor clicks and types without asking. Esc takes over." : "Finish setting up Open Voice Cursor.")
+                    .help(model.canStart ? "Glance clicks and types without asking. Esc takes over." : "Finish setting up Glance.")
+                    .shadow(color: .black.opacity(0.24), radius: 4, y: 2)
+            }
+            if hud.typing { composerBubble }
+        }
+        .contentShape(Rectangle())
+        .overlay { HUDHoverCursorArea(pointingHand: false) { hovering = $0 } }
+        .onChange(of: state.showsLiveControls) { _, live in
+            if !live {
+                pinned = false
+                hud.hoveredControl = nil
             }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, viewModel.showsLiveControls ? 8 : 5)
-        .padding(.vertical, 5)
-        .frame(height: HUDGlassStyle.pillHeight)
-        .hudGlass(in: HUDPillShape())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(viewModel.showsLiveControls || model.hud.phase == .failed ? model.hud.title : "Open Voice Cursor Is Off")
+        .modifier(VisiTheme(colors: hud.colors))
+        .environment(\.colorScheme, .dark)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(HUDLayout.shadowInsets)
+        .frame(minWidth: HUDLayout.minSize.width, maxHeight: hud.maxHeight, alignment: .top)
+        .onDisappear {
+            hud.hoveredControl = nil
+            hovering = false
+        }
     }
 
-    private func vikiBadge(_ viewModel: HUDPresentation) -> some View {
-        ZStack(alignment: .topTrailing) {
-            VikiCloudView(mood: viewModel.vikiMood, size: 24)
-                .opacity(viewModel.showsLiveControls ? 1 : 0.65)
-            if viewModel.showsRecordingDot {
-                Circle()
-                    .fill(Color(nsColor: .systemRed))
-                    .frame(width: 6, height: 6)
-                    .overlay(Circle().stroke(scheme == .dark ? Color.black.opacity(0.6) : Color.white, lineWidth: 1))
-                    .offset(x: 1, y: -1)
+    private func wingTransition(from anchor: UnitPoint) -> AnyTransition {
+        reduceMotion ? .identity : .scale(scale: 0.72, anchor: anchor).combined(with: .opacity)
+    }
+
+    private func agent(_ state: HUDPresentation) -> some View {
+        let action = model.avatarAction
+        return Button {
+            switch action {
+            case .settings, .type: type()
+            case .listen, .mute, .cancel:
+                Task { [generation = model.generation] in
+                    guard generation == model.generation, action == model.avatarAction else { return }
+                    await model.toggleTalk()
+                }
+            case .held: break
+            }
+        } label: {
+            VisiAvatar(activity: model.voiceActivity == .speaking ? .listening : state.activity, size: state.showsLiveControls ? 112 : 92,
+                       level: model.audioLevel, animate: hud.visible, expression: state.expression, preview: preview,
+                       behavior: state.showsLiveControls && hud.visible ? model.behavior : nil,
+                       speaking: model.voiceActivity == .speaking)
+                .shadow(color: .black.opacity(0.33), radius: 5, y: 3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.starting || action == .held)
+        .accessibilityLabel("Visi, " + action.rawValue)
+        .help(action.rawValue)
+        .expireVisiPreview($preview)
+        .onChange(of: state.activity) { preview = nil }
+        .contextMenu {
+            VisiPreviewMenu(preview: $preview)
+            if state.showsLiveControls {
+                Button(pinned ? "Unpin controls" : "Pin controls") { pinned.toggle() }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if state.showsRecordingDot {
+                Circle().fill(Color.red).frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(.black, lineWidth: 1.5))
                     .accessibilityLabel("Recording for review")
             }
         }
-        .frame(width: 24, height: 24)
     }
 
-    @ViewBuilder
-    private func activityView(_ activity: HUDActivityKind) -> some View {
-        switch activity {
-        case .voiceBars(let listening, let holding):
-            HUDVoiceBars(
-                level: listening ? model.audioLevel : 0,
-                listening: listening,
-                tint: holding ? Color(nsColor: .systemOrange) : Color(nsColor: .systemBlue)
-            )
-        case .loadingDots(let tone):
-            HUDLoadingDots(tint: HUDGlassStyle.toneColor(tone))
+    private func caption(_ state: HUDPresentation) -> some View {
+        HStack(spacing: 7) {
+            if state.microphoneActive || state.microphonePending {
+                Image(systemName: state.microphonePending ? "ellipsis" : "mic.fill")
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel(state.microphonePending ? "Microphone requested" : "Microphone on")
+            }
+            if hud.typing {
+                Text(model.hud.phase == .asking ? "Reply" : "Compose")
+            } else if case let .status(label, _, tone, _) = state.bubble {
+                Text(label).foregroundStyle(tone == .accent ? .white : HUDGlassStyle.toneColor(tone))
+            } else {
+                if state.activity == .listening {
+                    Text("Listening")
+                } else if model.avatarAction == .listen {
+                    Text("Click for hands-free")
+                } else if model.avatarAction == .type {
+                    Text("Click to type")
+                } else {
+                    Text("Ready")
+                }
+            }
         }
+        .font(.system(size: 13, weight: .medium, design: .rounded))
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .padding(.horizontal, 13)
+        .frame(minWidth: 87, minHeight: 31)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    private var stopControl: some View {
+        HUDCircleButton(label: "Stop task",
+                        isDisabled: !model.canStop, action: model.stop) {
+            Image(systemName: "stop.fill").font(.system(size: 12))
+        }
+        .help("Stop task")
     }
 
     private var typeControl: some View {
@@ -377,14 +485,13 @@ struct HUDView: View {
         return HUDCircleButton(
             label: label,
             hint: "Opens a text field. Nothing is sent until you press Send.",
-            tintFill: hud.typing ? Color(nsColor: .systemBlue) : nil,
+            selected: hud.typing,
             isDisabled: model.starting,
             onHover: { setHover(.type, $0) },
             action: { hud.typing ? cancel() : type() }
         ) {
             Image(systemName: "keyboard")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(hud.typing ? Color(nsColor: .systemBlue) : HUDGlassStyle.glyph(scheme))
+                .font(.system(size: 13, weight: .medium))
         }
     }
 
@@ -398,21 +505,16 @@ struct HUDView: View {
             voiceAvailable: model.supportsVoice,
             talkKeyName: model.talkKey.name
         )
-        let tint: Color? = viewModel.microphoneHolding
-            ? Color(nsColor: .systemOrange)
-            : viewModel.microphoneActive ? Color(nsColor: .systemBlue) : nil
         return HUDCircleButton(
             label: label,
             hint: !model.supportsVoice ? AppModel.localVoiceNotice : viewModel.microphoneActive ? nil : "Or hold \(model.talkKey.name) to talk.",
-            tintFill: tint,
+            selected: viewModel.microphoneActive,
             onHover: { setHover(.microphone, $0) },
             action: { Task { await model.toggleTalk() } }
         ) {
-            HUDMicIcon(
-                active: viewModel.microphoneActive,
-                holding: viewModel.microphoneHolding,
-                pending: viewModel.microphonePending
-            )
+            Image(systemName: viewModel.microphonePending ? "ellipsis" : viewModel.microphoneActive ? "mic.fill" : "mic.slash")
+                .font(.system(size: 15, weight: .semibold))
+                .accessibilityHidden(true)
         }
     }
 
@@ -424,8 +526,8 @@ struct HUDView: View {
             action: model.endSession
         ) {
             Image(systemName: "xmark")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(HUDGlassStyle.glyph(scheme).opacity(0.82))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.82))
         }
     }
 
@@ -433,76 +535,67 @@ struct HUDView: View {
 
     private var composerBubble: some View {
         HStack(spacing: 8) {
-            TextField("Type a task", text: $hud.text, prompt: Text("For example, Export this report as a PDF"))
+            TextField("Type a task", text: $hud.text, prompt: Text(model.hud.phase == .asking ? "Type your answer" : "What should I do?").foregroundColor(.white.opacity(0.65)))
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($fieldFocused)
-                .onSubmit(submit)
+                .onSubmit { if !hud.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { submit() } }
                 .onExitCommand(perform: cancel)
                 .onAppear { fieldFocused = true }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                )
-            Button("Send", action: submit)
-                .buttonStyle(PillButtonStyle(kind: .primary))
-                .disabled(hud.text.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(.leading, 8)
+                .foregroundStyle(.white)
+            Button(action: submit) {
+                VisiSendIcon()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send")
+            .disabled(hud.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(7)
         .frame(width: HUDLayout.composerWidth)
-        .hudGlass(in: HUDRoundedRectShape())
+        .hudGlass(in: Capsule())
     }
 
     @ViewBuilder
-    private func statusBubble(_ content: HUDBubbleContent) -> some View {
+    private func statusBubble(_ content: HUDBubbleContent, expanded: Bool) -> some View {
         switch content {
         case .hint(let text):
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .hudGlass(in: HUDPillShape())
-                .accessibilityHidden(true)
-
-        case .status(let label, let detail, let tone, let action):
-            let isCompactChip = (detail == nil || detail?.isEmpty == true) && action == nil
-            let contentWidth = Self.statusBubbleWidth(label: label, detail: detail, action: action)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .center, spacing: 6) {
-                    Circle()
-                        .fill(HUDGlassStyle.toneColor(tone))
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.updatesFrequently)
-                    if let action {
-                        Spacer(minLength: 6)
-                        bubbleActionButton(action)
-                    }
-                }
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(5)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.updatesFrequently)
-                }
+            if expanded {
+                Text(text)
+                    .font(Theme.body)
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, isCompactChip ? 5 : 8)
-            .frame(width: contentWidth, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .hudGlass(in: HUDRoundedRectShape(cornerRadius: isCompactChip ? 14 : HUDGlassStyle.bubbleCornerRadius))
+        case .status(_, let detail, _, let action):
+            // Keep rapid screen checks compact. Hover or pin for the action detail.
+            let compact = !expanded && model.hud.routineDetail
+            if !compact, detail != nil || action != nil {
+                VStack(spacing: 9) {
+                    if let detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(Theme.body)
+                            .foregroundStyle(.white.opacity(0.86))
+                            .lineLimit(model.hud.isResumable ? nil : 5)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let action { bubbleActionButton(action) }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 11)
+                // Fix the wrapping width before measuring the hosting window's ideal height.
+                .frame(width: detailWidth(detail, action: action))
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    private func detailWidth(_ detail: String?, action: HUDBubbleAction?) -> CGFloat {
+        let line = ((detail ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)])
+        return min(HUDLayout.statusBubbleMaxWidth, max(action == nil ? 135 : 176, ceil(line.width) + 32))
     }
 
     @ViewBuilder
@@ -523,21 +616,6 @@ struct HUDView: View {
         }
     }
 
-    private static func statusBubbleWidth(label: String, detail: String?, action: HUDBubbleAction?) -> CGFloat {
-        let labelFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        let detailFont = NSFont.systemFont(ofSize: 11.5)
-        let labelWidth = ceil((label as NSString).size(withAttributes: [.font: labelFont]).width)
-        let actionWidth: CGFloat = action.map {
-            let titleWidth = ceil(($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width)
-            return titleWidth + 32
-        } ?? 0
-        let topWidth = 6 + 6 + labelWidth + (action == nil ? 0 : 12 + actionWidth)
-        let detailWidth: CGFloat = detail.map {
-            ceil(($0 as NSString).size(withAttributes: [.font: detailFont]).width)
-        } ?? 0
-        return min(HUDLayout.statusBubbleMaxWidth, max(topWidth, detailWidth) + 24)
-    }
-
     private func setHover(_ control: HUDControl, _ inside: Bool) {
         if inside {
             hud.hoveredControl = control
@@ -552,4 +630,17 @@ extension HUDPanelController: LiveCapsule {
     var windowID: Int? { panel.isVisible && !state.typing ? panel.windowNumber : nil }
 
     func moveAside() { place(atBottom: !atBottom) }
+
+    func pointerPosted(_ action: InputAction) {
+        guard model.mode == .live else { return }
+        // Match the main-queue delivery of task events. An earlier task's queued
+        // finish must not send this task's just-posted pointer home.
+        DispatchQueue.main.async { [weak self, generation = model.generation] in
+            guard let self, model.generation == generation, model.mode == .live,
+                  model.hud.phase != .stopped else { return }
+            if glance == nil { glance = GlanceCursor(colors: state.colors) }
+            glance?.post(action, home: cursorHome)
+            if !state.pointerAway { state.pointerAway = true }
+        }
+    }
 }

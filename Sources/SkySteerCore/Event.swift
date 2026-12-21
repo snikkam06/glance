@@ -37,7 +37,7 @@ public enum Rejection: String, Error, Sendable, Codable, CaseIterable {
         case .streamStalled: return "A fresh screen image was not available."
         case .displayChanged: return "The display changed."
         case .outOfBounds: return "The coordinates are outside the image."
-        case .ownWindow: return "Open Voice Cursor cannot control its own windows."
+        case .ownWindow: return "Glance cannot control its own windows."
         case .secureField: return "Secure input is active or the target is a password field."
         case .blockedApp: return "This application does not allow automated input."
         case .blockedKey: return "This shortcut is disabled."
@@ -67,7 +67,7 @@ public enum Rejection: String, Error, Sendable, Codable, CaseIterable {
 public struct LabEvent: Sendable {
     public enum Kind: String, Sendable, Codable {
         case instruction, speechStarted, speechEnded, transcriptFinal, preparing
-        case request, firstDelta, command, rejected
+        case request, firstDelta, command, rejected, avatar
         case posted, waitStarted, waitEnded, stopped, finished, failed
         /// The model called the task done, but no action ran for it.
         case finishedWithoutAction
@@ -89,12 +89,14 @@ public struct LabEvent: Sendable {
     public let ms: Double?
     public let changed: Double?
     public let note: String?
-    /// What an answer is about, in global display points with the origin at the top left of the main display.
+    public let cue: AvatarCue?
+    /// Action target, focused field or answer anchor, in global display points with the origin at the top left of the main display.
     public let point: CGPoint?
 
     public init(_ kind: Kind, at: TimeInterval = labNow(), run: Int, turn: Int = 0, frameID: Int? = nil,
                 verb: String? = nil, reason: Rejection? = nil, ms: Double? = nil, changed: Double? = nil,
-                note: String? = nil, point: CGPoint? = nil) {
+                note: String? = nil, point: CGPoint? = nil, cue: AvatarCue? = nil) {
+        self.cue = cue
         self.kind = kind
         self.at = at
         self.run = run

@@ -56,18 +56,10 @@ enum BubbleStyle {
     /// 1.55 line height at 15 points.
     static let lineSpacing: CGFloat = 5.3
     static let paragraphSpacing: CGFloat = 8
-    static let radius: CGFloat = 12
+    static let radius: CGFloat = 21
     static let padding = EdgeInsets(top: 16, leading: 20, bottom: 18, trailing: 20)
     static let close: CGFloat = 24, closeOffset: CGFloat = 10
 
-    static func tint(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 44 / 255, green: 44 / 255, blue: 48 / 255).opacity(0.72)
-            : Color(red: 246 / 255, green: 246 / 255, blue: 248 / 255).opacity(0.72)
-    }
-    static func text(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) : Color(red: 29 / 255, green: 29 / 255, blue: 31 / 255)
-    }
-    static func ring(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white.opacity(0.14) : .black.opacity(0.14) }
     static func closeFill(_ scheme: ColorScheme, hovered: Bool) -> Color {
         scheme == .dark ? Color(red: 72 / 255, green: 72 / 255, blue: 76 / 255).opacity(hovered ? 1 : 0.95) : .white.opacity(hovered ? 1 : 0.9)
     }
@@ -85,7 +77,6 @@ enum BubbleStyle {
 /// The answer, paragraph by paragraph, as frosted glass. Nothing else: no title, no buttons until the pointer is over it.
 struct AnswerCard: View {
     let text: String
-    @Environment(\.colorScheme) private var scheme
 
     /// Blank lines part paragraphs; a single line break stays inside one.
     static func paragraphs(_ text: String) -> [String] {
@@ -108,7 +99,7 @@ struct AnswerCard: View {
                 Text(Self.styled(paragraph))
                     .font(.system(size: BubbleStyle.fontSize))
                     .lineSpacing(BubbleStyle.lineSpacing)
-                    .foregroundStyle(BubbleStyle.text(scheme))
+                    .foregroundStyle(Theme.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -120,6 +111,7 @@ struct AnswerCard: View {
 
 struct AnswerBubbleView: View {
     @ObservedObject var bubble: BubbleModel
+    @Environment(\.visiPalette) private var palette
     let copy: () -> Void
     let close: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -145,10 +137,13 @@ struct AnswerBubbleView: View {
         .frame(width: BubbleLayout.width)
         .frame(maxHeight: BubbleLayout.maxTextHeight + BubbleStyle.padding.top + BubbleStyle.padding.bottom)
         .fixedSize(horizontal: false, vertical: true)
-        .background(BubbleStyle.tint(scheme), in: shape)
-        .background(.ultraThinMaterial, in: shape)
-        .overlay(shape.strokeBorder(BubbleStyle.ring(scheme), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.22), radius: 12, y: 10)
+        .hudGlass(in: shape)
+        .overlay(alignment: .top) {
+            Capsule().fill(LinearGradient(colors: [.clear, palette.first, palette.highlight, palette.last, .clear],
+                                          startPoint: .leading, endPoint: .trailing))
+                .frame(width: 94, height: 1.5)
+                .accessibilityHidden(true)
+        }
         .contextMenu { Button("Copy", action: copy) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Answer")
@@ -211,7 +206,7 @@ final class BubblePanel: NSPanel {
 }
 
 /// Shows the model's answer next to what it is about, until the user closes it, the next task starts or the session ends.
-/// Open Voice Cursor's own windows are left out of every screenshot, so the model never sees it.
+/// Glance's own windows are left out of every screenshot, so the model never sees it.
 @MainActor final class AnswerBubbleController {
     private let model: AppModel
     private let state: HUDController
@@ -235,9 +230,9 @@ final class BubblePanel: NSPanel {
         panel.isReleasedWhenClosed = false
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.setAccessibilityLabel("Open Voice Cursor answer")
+        panel.setAccessibilityLabel("Glance answer")
         let view = AnswerBubbleView(bubble: bubble, copy: { [weak self] in self?.copy() }, close: { [weak self] in self?.close() })
-        panel.contentViewController = NSHostingController(rootView: view)
+        panel.contentViewController = NSHostingController(rootView: view.modifier(VisiTheme(colors: state.colors)))
         model.$hud.combineLatest(model.$mode).receive(on: RunLoop.main)
             .sink { [weak self] hud, mode in self?.update(hud: hud, live: mode == .live) }
             .store(in: &watches)

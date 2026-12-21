@@ -13,10 +13,20 @@ enum SpeedProbe {
               session.expiry.timeIntervalSinceNow > 60 else { return "Sign in to ChatGPT first." }
         PlanAccess.shared.replace(session.access, until: session.expiry)
         defer { PlanAccess.shared.replace(nil) }
-        let config = ProviderConfig(model: settings.string(forKey: "model") ?? OpenAIModel.terra.id,
+        let model = settings.string(forKey: "model") ?? OpenAIModel.terra.id
+        let defaultEffort: ReasoningEffort = model == OpenAIModel.terra.id ? .noReasoning : .standard
+        let config = ProviderConfig(model: model,
                                     apiKey: PlanAccess.reference,
-                                    effort: settings.string(forKey: "effort").flatMap(ReasoningEffort.init) ?? .low,
+                                    effort: settings.string(forKey: "effort").flatMap(ReasoningEffort.init) ?? defaultEffort,
                                     speed: settings.string(forKey: "requestedSpeed").flatMap(ServiceSpeed.init) ?? .fast)
+        if CommandLine.arguments.contains("--benchmark-challenges") {
+            let recovery = CommandLine.arguments.contains("--against-v2")
+            return await PlanSocketCheck.benchmark(options: LiveOptions(config: config),
+                                                   comparison: recovery ? .recovery : .challenges)
+        }
+        if CommandLine.arguments.contains("--benchmark-prompts") {
+            return await PlanSocketCheck.benchmark(options: LiveOptions(config: config), comparison: .prompts)
+        }
         if CommandLine.arguments.contains("--benchmark-plan") {
             return await PlanSocketCheck.benchmark(options: LiveOptions(config: config))
         }

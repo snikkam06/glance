@@ -143,6 +143,8 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         let gate = LiveGate()
         let screen = Self.screen(closing: gate, onFailure: callbacks.onCaptureStopped)
         var options = LiveOptions(config: config)
+        options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
+            UserDefaults.standard.bool(forKey: "adaptiveReasoning")
         options.liveMode = config.provider == .openAI && key == PlanAccess.reference &&
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
         do { try await screen.start(observe: options.liveMode) } catch {

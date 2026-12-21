@@ -1,6 +1,6 @@
-# Open Voice Cursor
+# Glance
 
-> An independent open-source native Swift macOS menu-bar app from the Voice Cursor team (not affiliated with OpenAI), built around `LiveBrain`, OpenAI Responses tasks, and OpenAI Realtime voice transcription (no CLI or offline demo). Once started, Execute sends screenshots to OpenAI and real input to the Mac without asking before each step.
+> Glance is a macOS voice assistant forked from Open Voice Cursor. Speech recognition runs on device. Execute sends selected screenshots and text to the chosen model and controls the Mac without asking before each step.
 
 ## Start here
 

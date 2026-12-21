@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug or unexpected behavior in Open Voice Cursor
+about: Report a bug or unexpected behavior in Glance
 title: "bug(<scope>): "
 labels: bug
 assignees: ""
@@ -14,7 +14,7 @@ A clear and concise description of what went wrong.
 
 - macOS version: (e.g. macOS 14.6 / 15.x)
 - Apple Silicon / Intel:
-- Open Voice Cursor commit SHA:
+- Glance commit SHA:
 - Input: (Type a Task / hold the talk key / hands-free)
 - OpenAI model: (default `gpt-6.1-terra`)
 

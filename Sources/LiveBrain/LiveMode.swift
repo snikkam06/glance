@@ -8,6 +8,9 @@ import SkySteerCore
     @Published public private(set) var firstOutput: Int?
     @Published public private(set) var duration: Int?
     @Published public private(set) var requests = 0
+    @Published public private(set) var requestedEffort: String?
+    @Published public private(set) var planningTurns = 0
+    @Published public private(set) var reviewTurns = 0
     @Published public private(set) var localActions = 0
     @Published public private(set) var previews = 0
     @Published public private(set) var estimatedSavings = 0
@@ -28,6 +31,7 @@ import SkySteerCore
         started = at
         previews = 0
         (duration, firstOutput) = (nil, nil)
+        (requestedEffort, planningTurns, reviewTurns) = (nil, 0, 0)
         (requests, localActions, estimatedSavings, repeats) = (0, 0, 0, 0)
     }
     func finish() {
@@ -35,7 +39,12 @@ import SkySteerCore
         started = nil
     }
     func stop() { connection = nil; transport = "Idle"; finish() }
-    func request() { requests += 1 }
+    func request(effort: String, stage: AdaptiveWork.Stage, verifying: Bool) {
+        requests += 1
+        requestedEffort = effort
+        if stage == .planning { planningTurns += 1 }
+        if stage == .reviewing || verifying { reviewTurns += 1 }
+    }
     func previews(_ count: Int) { previews += count }
     func first(_ ms: Double, websocket: Bool) {
         firstOutput = Int(max(0, ms))

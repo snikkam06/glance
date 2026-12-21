@@ -2,33 +2,33 @@ import AppKit
 import SkySteerCore
 import SwiftUI
 
-/// The colors, spaces and corners every Open Voice Cursor view shares, each with its light and dark value.
+/// The colors, spaces and corners every Glance view shares, each with its light and dark value.
 enum Theme {
-    static let background = color(0xF8F8F6, 0x181818)
-    static let surface = color(0xFFFFFF, 0x232323)
-    static let border = color(0xE2E8EA, 0x424242)
-    static let fill = color(0xF0F2F5, 0x2E2E2E)
-    static let text = color(0x1E1E1E, 0xFFFFFF)
-    static let textSecondary = color(0x515154, 0xA1A1A6)
-    static let textMuted = color(0x86868B, 0x86868B)
-    static let accent = color(0x007AFF, 0x0A84FF)
+    static let background = color(0xF9FAFC, 0x0D1017)
+    static let surface = color(0xFFFFFF, 0x141923)
+    static let border = color(0xDFE4EC, 0x2B3341)
+    static let fill = color(0xEAEFF5, 0x212836)
+    static let text = color(0x131B29, 0xFFFFFF)
+    static let textSecondary = color(0x475467, 0xB3BDCF)
+    static let textMuted = color(0x636F80, 0x9DA9BA)
+    static let accent = color(0x005CCA, 0x79CFFF)
     static let success = color(0x2F7A5C, 0x6FB592)
-    static let warning = color(0xE25606, 0xFF8649)
+    static let warning = color(0xA84B08, 0xFF8649)
     static let error = color(0xB85040, 0xE07560)
     static let errorSurface = color(0xFBEDE9, 0x2E1812)
     static let errorHover = color(0xF9D5D4, 0x462827)
 
-    static let primary = color(0x1B1F24, 0xFFFFFF)
+    static let primary = color(0x121D31, 0xFFFFFF)
     static let primaryHover = color(0x3C3C3C, 0xD4D4D4)
-    static let onPrimary = color(0xFFFFFF, 0x1B1F24)
-    static let secondary = color(0xF3F3F3, 0x2E2E2E)
-    static let secondaryHover = color(0xE7E7E7, 0x393939)
+    static let onPrimary = color(0xFFFFFF, 0x121D31)
+    static let secondary = color(0xE9EEF5, 0x212836)
+    static let secondaryHover = color(0xE7E7E7, 0x333E52)
 
     static let small: CGFloat = 4, medium: CGFloat = 8, large: CGFloat = 12, wide: CGFloat = 16, edge: CGFloat = 20
     static let keyRadius: CGFloat = 6, cardRadius: CGFloat = 12, panelRadius: CGFloat = 16
 
-    static let title = Font.system(size: 17, weight: .semibold)
-    static let heading = Font.system(size: 13, weight: .semibold)
+    static let title = Font.system(size: 24, weight: .semibold, design: .rounded)
+    static let heading = Font.system(size: 14, weight: .semibold, design: .rounded)
     static let body = Font.system(size: 12)
     static let label = Font.system(size: 12, weight: .medium)
     static let caption = Font.system(size: 11)
@@ -58,6 +58,7 @@ struct PillButtonStyle: ButtonStyle {
         let kind: Kind
         let wide: Bool
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.visiPalette) private var palette
         @Environment(\.colorSchemeContrast) private var contrast
         @State private var hovering = false
 
@@ -68,9 +69,16 @@ struct PillButtonStyle: ButtonStyle {
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, Theme.large)
-                .frame(minWidth: 28, maxWidth: wide ? .infinity : nil, minHeight: wide ? 36 : 24)
+                .frame(minWidth: 28, maxWidth: wide ? .infinity : nil, minHeight: wide ? 38 : 26)
                 .foregroundStyle(foreground)
-                .background(lit ? hover : rest, in: Capsule())
+                .background {
+                    if kind == .primary {
+                        Capsule().fill(palette.selected)
+                        Capsule().fill(.white.opacity(lit ? 0.18 : 0))
+                    } else {
+                        Capsule().fill(lit ? hover : rest)
+                    }
+                }
                 .overlay(Capsule().strokeBorder(Theme.text.opacity(contrast == .increased ? 0.6 : 0)))
                 .contentShape(Capsule())
                 .contentShape(.focusEffect, Capsule())
@@ -80,7 +88,7 @@ struct PillButtonStyle: ButtonStyle {
 
         private var foreground: Color {
             switch kind {
-            case .primary: return Theme.onPrimary
+            case .primary: return Color(white: 0.08)
             case .secondary: return Theme.text
             case .destructive: return Theme.error
             }
@@ -156,5 +164,28 @@ extension TalkKey {
         case .leftOption: return "left ⌥"
         case .leftControl: return "left ⌃"
         }
+    }
+}
+
+/// Window headers follow the local face, including expression previews.
+struct WaveBackdrop: View {
+    @Environment(\.visiPalette) private var palette
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            for i in 0...20 {
+                let f = CGFloat(i) / 20
+                var line = Path()
+                line.move(to: CGPoint(x: 0.46 * w, y: h * (0.12 + f * 0.9)))
+                line.addCurve(to: CGPoint(x: w, y: h * (0.06 + 0.86 * f)),
+                              control1: CGPoint(x: 0.68 * w, y: h * (1.6 - f * 1.1)),
+                              control2: CGPoint(x: 0.79 * w, y: h * (-0.7 + f * 1.4)))
+                context.stroke(line, with: .linearGradient(Gradient(colors: [.clear, palette.first.opacity(0.4), palette.last.opacity(0.35)]),
+                                                           startPoint: CGPoint(x: w * 0.54, y: 0), endPoint: CGPoint(x: w, y: 0)),
+                               lineWidth: 0.65)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
