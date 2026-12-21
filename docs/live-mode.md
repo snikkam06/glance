@@ -11,9 +11,13 @@ In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start No
 
 ## Navigating menus
 
-Glance can open a menu, right-click for a context menu or hover over a submenu row. Each menu step ends the current batch of commands. Glance watches for the list to expand before taking the next look. A row can light up before its submenu appears, so a hover allows up to 480 ms for expansion plus a short settling period. This works from screen changes even when an app draws its own menus.
+Glance can open a menu, right-click for a context menu or hover over a submenu row. Each menu step ends the current batch of commands. After a click, Glance can take its next look as soon as the list expands and settles. After a hover, it waits 480 ms plus a short settling period if needed. This gives a new submenu time to open after the previous one disappears, even when the app draws both menus inside one window.
 
-**Use Mac pointer for menus** is on by default. Glance moves the Mac pointer to the checked foreground target for hover, opening menus and the next menu selection. This helps apps that read the system pointer position. The pointer stays at the last target. For these actions, Glance checks the foreground app and asks macOS which window would receive the click. If both match, it sends system mouse events at the global display point. macOS converts that point for the receiving window. A window that appears between the check and delivery can still intercept input. End Execute and turn this setting off to keep the Mac pointer independent. Use **Esc** to pause before taking over.
+**Use Mac pointer for menus** is on by default. Glance moves the Mac pointer to the checked foreground target for hover, opening menus and the next menu selection. This helps apps that read the system pointer position. The pointer stays at the last target. End Execute and turn this setting off to keep the Mac pointer independent. Use **Esc** to pause before taking over.
+
+Glance asks macOS which window will receive the pointer, even when a click-through overlay covers the display. It checks that window against the foreground app and the windows visible when the model looked. For the system menu bar, Accessibility must also identify the foreground app’s menu item. A popup that opens or moves during these checks stops the action. A window that appears after the final check can still intercept input.
+
+If a menu command is refused, Glance waits for a new instruction from the model. On an unchanged screen, a plain click at the same target still goes through the menu checks. Glance blocks attempts to substitute a hold, drag or double-click there. The model is instructed to respect input restrictions such as pointer-only navigation during recovery.
 
 Live Mode also watches for menus after a right-click, a click on a native menu control or a move followed by a keyboard shortcut. It checks for a new pop-up window and local color changes. If the result is unclear, it can show the model the area around the target without assuming that a menu appeared.
 
