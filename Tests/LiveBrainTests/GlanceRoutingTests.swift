@@ -74,6 +74,45 @@ import XCTest
         XCTAssertEqual(capsule.actions.count, 2)
     }
 
+    func testPaletteSurvivesTypingAndInspectionButNotSelectionOrDismissal() async {
+        let sink = Sink(), desktop = FakeDesktop(), calls = Counter()
+        desktop.focused = known("", role: "AXGroup")
+        desktop.targets = Array(repeating: LiveTarget(), count: 5)
+        var options = LiveOptions()
+        options.liveMode = true
+        options.alignMenuPointer = true
+        options.settle = 10
+        let replies = [["move 80 60", "key f6"], ["type sample", "inspect"], ["inspect"],
+                       ["click 100 88"], ["click 105 110"], ["move 30 50", "key f5", "type test"],
+                       ["key escape"], ["click 40 80"], ["done"]]
+        let brain = LiveBrain(options: options, key: "offline", frames: FakeFrames(makeFrame(id: 1)),
+                              desktop: desktop, sink: sink, log: nil, onEvent: { _ in }, reader: { _, _, first, line in
+            first()
+            let n = calls.next()
+            for item in n <= replies.count ? replies[n - 1] : ["done"] { line(item) }
+        })
+        brain.start()
+        brain.submit("Choose an item")
+        let finished = await waitUntil { !brain.isTaskOpen }
+        brain.shutdown()
+        XCTAssertTrue(finished)
+        XCTAssertEqual(sink.destinations.compactMap { $0?.alignCursor }, [true, true, false, true, false])
+    }
+
+    func testMenuContextIsScopedToTheAppDocumentAndDisplay() throws {
+        let frame = makeFrame(id: 1), desktop = FakeDesktop()
+        let menu = try XCTUnwrap(MenuTransition(step: try Step(line: "menu 30 25 click"), native: false,
+            live: true, holding: false, before: frame, input: 2, pid: 42, windows: desktop.windows()))
+        let other = WindowStamp(id: 7, pid: 42, bounds: desktop.display(), isOwn: false)
+        XCTAssertNil(menu.continuing(pid: 42, windows: [other], geometry: frame.geometry))
+        XCTAssertNil(menu.continuing(pid: 77, windows: desktop.windows(), geometry: frame.geometry))
+        XCTAssertNil(menu.continuing(pid: 42, windows: desktop.windows(), geometry: .init(display: .zero, pixels: .zero)))
+        XCTAssertFalse(menu.covers(CGPoint(x: 40, y: 60), in: [other]))
+        var current: MenuTransition? = menu
+        for _ in 0..<5 { current = current?.continuing(pid: 42, windows: desktop.windows(), geometry: frame.geometry) }
+        XCTAssertNil(current)
+    }
+
     func testCrossWindowDragAndEmergencyReleaseStayWithOriginalRecipient() throws {
         let sink = Sink(), gate = LiveGate(), ticket = gate.ticket
         let origin = PointerDestination(pid: 42, window: 2, origin: .zero)

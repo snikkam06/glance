@@ -63,7 +63,9 @@ import SkySteerCore
 
     func testAnUnchangedScreen() async {
         let results = await run("form, still screen", [.init(task: .form)])
-        XCTAssertTrue(results.allSatisfy { $0.finished && $0.wrong == 0 && $0.requests == 2 && $0.inputs == 3 })
+        // This field has no readable AX value. One look after typing,
+        // then a separate look after submitting the form.
+        XCTAssertTrue(results.allSatisfy { $0.finished && $0.wrong == 0 && $0.requests == 3 && $0.inputs == 3 })
     }
 
     func testAPageThatKeepsRedrawing() async {
@@ -73,7 +75,7 @@ import SkySteerCore
             XCTAssertTrue(results.allSatisfy { $0.requests == 3 && $0.cancelled == 0 }, "one request for each look: \(name)")
         }
         let keys = await run("type and Return, page redraws every 200 ms", [.init(task: .typeAndReturn, redrawEvery: 200)])
-        XCTAssertTrue(keys.allSatisfy { $0.finished && $0.wrong == 0 && $0.requests == 2 && $0.cancelled == 0 })
+        XCTAssertTrue(keys.allSatisfy { $0.finished && $0.wrong == 0 && $0.requests == 3 && $0.inputs == 2 && $0.cancelled == 0 })
     }
 
     /// Something comes between the picture and the commands planned on it.

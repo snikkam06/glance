@@ -337,6 +337,7 @@ struct StepContext {
     var front: Int32?, focus: ElementRef?
     var expectedClick: ConditionalClick?
     var requiredField: ElementRef?
+    var typedReview: TypedReview?
     var alignMenuPointer = false
     var followingMenu = false
 }
@@ -359,6 +360,7 @@ struct StepContext {
     /// Accessibility could not say what is at the target of the latest command, or what has the keyboard. It runs all the same.
     private(set) var unreadable = false
     private(set) var menuTarget = false
+    private(set) var typingTarget: (pid: Int32?, field: ElementRef?)?
     private let quick = QuickGuard()
 
     /// What already shows that the latest command worked, without another look at the screen.
@@ -389,6 +391,7 @@ struct StepContext {
 
     func perform(_ step: Step, _ context: StepContext) async -> Outcome {
         (posted, beforeClick, evidence, unreadable, menuTarget) = (nil, nil, .none, false, false)
+        typingTarget = nil
         do { return try await run(step, context) } catch let refusal as Refusal {
             return .refused(code: refusal.code, message: refusal.message, reason: refusal.reason, changed: refusal.changed)
         } catch let rejection as Rejection {
@@ -448,6 +451,14 @@ struct StepContext {
                 throw Refusal(code: "focus_changed", message: "the field changed", reason: .focusChanged)
             }
         }
+        if let review = context.typedReview, step.command.pressesReturn {
+            guard review.check(desktop: desktop, focus: target, frame: frame, sameReply: review.turn == context.turn),
+                  !review.isSearch || frames.latest?.differsMaterially(from: frame) == false else {
+                throw Refusal(code: "unconfirmed_text",
+                              message: "Return withheld. Check the full text and highlighted result on the new image before proceeding.",
+                              reason: .staleTarget)
+            }
+        }
         try user()
         // Without a picture of the screen nothing can be checked.
         if step.command.sendsInput, frames.latest == nil { throw Rejection.streamStalled }
@@ -470,8 +481,9 @@ struct StepContext {
            let field = desktop.text(of: element) {
             typed = .typed(text, in: element, before: Self.occurrences(of: text, in: field))
         }
-        if case .type = step.command, target.isTextInput, let field = target.element, target.isPassword != true {
-            onTypingField(field, context)
+        if case .type = step.command {
+            typingTarget = (inspected.app, target.isTextInput ? target.element : nil)
+            if let field = typingTarget?.field { onTypingField(field, context) }
         }
         var destination = inspected.destination
         if context.alignMenuPointer, !holding, speechRevision == nil,
@@ -951,8 +963,8 @@ struct StepContext {
                 }
                 let action: InputAction = piece == "\n" ? .key(KeyChord("return")!) : piece == "\t" ? .key(KeyChord("tab")!) : .text(piece)
                 try post(action, run: run)
-                // Return and Tab may move to another field on purpose.
-                if piece == "\n" || piece == "\t" { field = nil }
+                // A multiline edit must stay in the same document after Return.
+                if piece == "\t" || (piece == "\n" && field?.role != "AXTextArea") { field = nil }
                 typed += piece.count
                 // Nothing left to send: words that arrive now must not make finished typing look undone.
                 if index < pieces.count - 1 { try await Task.sleep(nanoseconds: 4_000_000) }
@@ -968,8 +980,8 @@ struct StepContext {
         }
     }
 
-    /// Input events carry at most 8 characters and 20 UTF-16 units. Never splits a character;
-    /// line breaks and tabs stand alone as real keys.
+    /// Recheck focus between batches of at most 8 characters and 20 UTF-16 units.
+    /// The sink sends a key pair per character. Line breaks and tabs stand alone.
     nonisolated static func pieces(of text: String) -> [String] {
         var pieces: [String] = [], current = ""
         for character in text {

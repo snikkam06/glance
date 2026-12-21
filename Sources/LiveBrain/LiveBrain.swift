@@ -102,6 +102,8 @@ public struct Sent: Sendable {
     private var adaptive: Bool { options.adaptiveReasoning && options.provider == .openAI }
     /// Commands sent since the newest picture the model has seen, with what already shows that they worked.
     private var unseen: [(id: Int, evidence: Executor.Evidence)] = []
+    private var typedReview: TypedReview?
+    private var withheldReturns = 0
     /// The model said done and now only looks whether it is. Nothing is sent to the Mac meanwhile: one more press of a
     /// button to be sure would already be a second message. New words or the user's Continue end it.
     private var verifying = false, looks = 0
@@ -686,7 +688,7 @@ public struct Sent: Sendable {
         (earlierScreens, idleSwitches) = (typingScreens ?? EarlierScreens(), 0)
         typingScreens = nil
         // Its pictures go with the task.
-        defer { earlierScreens = EarlierScreens() }
+        defer { earlierScreens = EarlierScreens(); typedReview = nil }
         posted = ledger.hasSent
         (pushbacks, effort) = (0, options.effort)
         // Going on: what was sent before still has to be seen.
@@ -830,6 +832,9 @@ public struct Sent: Sendable {
             if pending.isEmpty, !mustHold {
                 if options.liveMode, progress.stalled {
                     return conclude(.stuck("No progress after trying again. Choose Continue or give a different instruction."))
+                }
+                if withheldReturns >= 3 {
+                    return conclude(.stuck("I couldn't confirm the text or selection, so I left Return unpressed."))
                 }
                 if missedTargets >= Self.maxMisses {
                     return conclude(.stuck("The target kept moving. Choose Continue when it settles."))
@@ -978,6 +983,7 @@ public struct Sent: Sendable {
             (closeUp, scrolledFrom, idleSwitches) = (nil, nil, 0)
             (missedTargets, idleWaits) = (0, 0)
             (progress, previousBatch, batchCount) = (ProgressWatch(), [], 0)
+            (typedReview, withheldReturns) = (nil, 0)
             earlierScreens.afterCorrection = !ledger.instructions.isEmpty
             if !first, let subject = ledger.subject {
                 history.append(["role": "user", "content": "Task being updated: " + subject
@@ -1012,7 +1018,7 @@ public struct Sent: Sendable {
     }
 
     /// `cancelled`: the words say to drop the task.
-    private func turn(_ frame: LiveFrame, menu: MenuTransition?) async throws -> (ending: Ending?, cancelled: Bool, pacing: Pacing) {
+    private func turn(_ frame: LiveFrame, menu priorMenu: MenuTransition?) async throws -> (ending: Ending?, cancelled: Bool, pacing: Pacing) {
         var options = self.options
         options.effort = adaptive ? ledger.work.nextEffort(for: options, verifying: verifying) : effort
         let profile = options.profile
@@ -1021,6 +1027,9 @@ public struct Sent: Sendable {
         request.avatarCues = options.provider == .openAI && !verifying && !ledger.work.readOnly
         let front = desktop.frontApp(), focus = desktop.focusedElement()
         if let app = front?.bundleID { request.focus = " In front: \(app)." + (focus.map { " Keyboard focus: \($0.role)." } ?? "") }
+        if typedReview != nil, !verifying {
+            request.focus += " Compare the full text with what you typed. Before Return, verify the intended result is highlighted. If uncertain, inspect or choose the exact visible row."
+        }
         if adaptive {
             request.focus += ledger.work.context
             if !verifying {
@@ -1032,8 +1041,9 @@ public struct Sent: Sendable {
             }
         }
         let windows = desktop.windows()
-        if let menu, closeUp == nil, menu.geometry == frame.geometry, menu.pid == front?.pid,
-           !LiveHardLines.isBlocked(bundleID: front?.bundleID) {
+        let menu = LiveHardLines.isBlocked(bundleID: front?.bundleID) ? nil :
+            priorMenu?.continuing(pid: front?.pid, windows: windows, geometry: frame.geometry)
+        if let menu, closeUp == nil {
             if let region = menu.popupRegion(in: windows) {
                 closeUp = region
                 taskLog?.write("menu_window")
@@ -1152,8 +1162,9 @@ public struct Sent: Sendable {
         }
 
         var said: [String] = [], results: [String] = [], ending: Ending?, isCancelled = false, commands = 0, pacing = Pacing()
+        pacing.menu = menu
         var lineCount = 0, skipped = 0, refused = false, wokeUp = false, heldUp = false, noted = false, invalid: String?
-        var receivedCue = false, menuBoundary = false
+        var receivedCue = false, observationBoundary = false
         var switched = false, worked = false
         /// The last line was a wait that ended early while an app was opening. Only a key goes on after it.
         var cutShort = false, onlyWaits = true
@@ -1257,7 +1268,7 @@ public struct Sent: Sendable {
                 }
                 if resolved == nil { break }
             }
-            let step: Step
+            var step: Step
             do {
                 if let resolved {
                     step = Step(name: "click", command: .click(x: resolved.pixel.x, y: resolved.pixel.y, .left))
@@ -1409,8 +1420,37 @@ public struct Sent: Sendable {
             }
             // These end the reply: what follows would not know their answer.
             if !step.command.sendsInput, step.name != "wait" { break }
+            // A line break is also a real Return. Keep multiline document
+            // editing intact, but split opaque and single-line input at it.
+            var splitLine = false
+            var multilineField: ElementRef?
+            if case .type(let text) = step.command, let newline = text.firstIndex(where: \.isNewline) {
+                if pacing.menu == nil, !text.contains("\t"), let field = desktop.focusedElement(),
+                   field.role == "AXTextArea", boundField == nil || boundField == field {
+                    multilineField = field
+                } else if newline == text.startIndex {
+                    step = Step(name: "key", command: .key(KeyChord("return")!))
+                    splitLine = text.index(after: newline) != text.endIndex
+                } else {
+                    step.command = .type(String(text[..<newline]))
+                    splitLine = true
+                }
+            }
             if adaptive, step.command.sendsInput, ledger.work.wouldRepeat(step.command) {
                 ending = .unverified("That would repeat an action whose result I couldn’t verify. Check the result or tell me what still needs doing.")
+                break
+            }
+            // Never keep a deferred keystroke. A new decision must use the
+            // post-input image, except for a locally checked browser address.
+            if step.command.pressesReturn, !unseen.isEmpty,
+               pacing.menu != nil || typedReview?.permitsImmediateReturn(step.command, after: batch.last, in: turn) != true {
+                log?.write("return_withheld")
+                results.append("Return and later lines did not run. Check the full text and highlighted item on the fresh image before selecting anything.")
+                recorder?.record("command", task: taskCount, ["request": turn, "name": step.name,
+                    "args": step.command.recorded, "result": "refused", "reason": "await_result"])
+                commands += 1
+                if pacing.input == nil { withheldReturns += 1 }
+                observationBoundary = true
                 break
             }
             log?.write("command_ready", at: arrived, ["name": step.name, "frame_ms": frame.capturedAt, "utterance": utterance])
@@ -1450,9 +1490,10 @@ public struct Sent: Sendable {
             lastGuardMs = nil
             let context = StepContext(run: run, turn: turn, frame: resolved?.frame ?? frame,
                                       windows: resolved?.windows ?? windows, front: expectedPID, focus: focus,
-                                      expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField : nil,
+                                      expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField ?? multilineField : nil,
+                                      typedReview: step.command.pressesReturn ? typedReview : nil,
                                       alignMenuPointer: options.alignMenuPointer,
-                                      followingMenu: menu?.pid == expectedPID && menu != nil && pacing.input == nil)
+                                      followingMenu: pacing.input == nil && menu?.covers(target, in: resolved?.windows ?? windows) == true)
             let task = Task { [executor] in await executor.perform(step, context) }
             running = task
             let outcome = await task.value
@@ -1482,6 +1523,19 @@ public struct Sent: Sendable {
             case .executed:
                 if step.name != "wait" {
                     acted = true
+                    switch step.command {
+                    case .type(let text) where !text.contains(where: { $0.isNewline || $0 == "\t" }):
+                        let field = executor.typingTarget?.field
+                        let address = boundField != nil && boundField == field &&
+                            batch.last == .key(KeyChord("cmd+l")!) &&
+                            desktop.frontApp()?.bundleID.map(VoiceNavigation.browsers.contains) == true
+                        let search = pacing.menu != nil || field?.role == "AXSearchField" || field?.role == "AXComboBox"
+                        typedReview = TypedReview(turn: turn, text: text, pid: executor.typingTarget?.pid,
+                                                  field: field, postedAt: lastInputAt ?? nowMs(), address: address, isSearch: search)
+                    case .key(let chord) where ["up", "down", "left", "right"].contains(chord.key):
+                        typedReview?.postedAt = lastInputAt ?? nowMs()
+                    default: (typedReview, withheldReturns) = (nil, 0)
+                    }
                     if step.verb != "move" { missedTargets = 0 }
                     if options.liveMode {
                         progress.dispatched(step.command, visit: visit, native: executor.menuTarget)
@@ -1499,6 +1553,7 @@ public struct Sent: Sendable {
                 emit(LabEvent(.posted, run: run, turn: turn, frameID: frame.id, verb: step.verb,
                               ms: nowMs() - started, changed: outcome.changed))
             case .refused(let code, let message, let reason, let changed):
+                if code == "unconfirmed_text" { withheldReturns += 1 }
                 // An interruption by the user is not a failure of the action, and leaves no reply to go on from.
                 if Self.interruptions.contains(code) { heldUp = true } else { (refused, refusal) = (true, reason) }
                 if gate.isCurrent(run) {
@@ -1538,13 +1593,19 @@ public struct Sent: Sendable {
                 } : nil
                 pacing.input = now
                 let afterMove = pacing.menu?.hover == true ? pacing.menu?.pixel : nil
-                pacing.menu = outcome.ran ? MenuTransition(step: step, native: executor.menuTarget,
+                let transition = outcome.ran ? MenuTransition(step: step, native: executor.menuTarget,
                     live: options.liveMode, holding: gate.isHolding, before: latest ?? frame,
                     input: executor.posted?.first ?? now, pid: expectedPID, windows: context.windows, afterMove: afterMove) : nil
+                pacing.menu = transition ?? (outcome.ran ? pacing.menu?.editing(step.command, at: now) : nil)
+                if splitLine, outcome.ran {
+                    results.append("Stopped at the line break. Only the prefix ran. Check the current field before continuing with the remaining input.")
+                    observationBoundary = true
+                    break
+                }
                 // A regular move can position the pointer for a shortcut. Only
                 // treat it as a hover when it ends the batch or targets a menu.
-                if pacing.menu?.explicit == true {
-                    menuBoundary = true
+                if transition?.explicit == true {
+                    observationBoundary = true
                     results.append("Menu step ended the reply. Any following lines did not run. Check the new image before choosing the next item.")
                     break
                 }
@@ -1617,7 +1678,7 @@ public struct Sent: Sendable {
         } else { idleWaits = 0 }
         // The rest of a reply that was dropped is usually a few words away. Once it is in, the next request can go on from it
         // and the model keeps every picture it has seen; a reply cut off here would cost it all of them.
-        if refused || wokeUp || menuBoundary, !heldUp, socket != nil, lost == nil, ending == nil, !isVoid, missedTargets < Self.maxMisses {
+        if refused || wokeUp || observationBoundary, !heldUp, socket != nil, lost == nil, ending == nil, !isVoid, missedTargets < Self.maxMisses {
             while streaming, box.chain == nil, !box.fellBack, nowMs() < tailDeadline, !isVoid {
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
@@ -1681,6 +1742,7 @@ public struct Sent: Sendable {
         try Task.checkCancellation()
         // Speech has voided this request, so its end is no failure of the task.
         if let lost, ending == nil, !isCancelled, !speaking, self.run == run { throw lost }
+        if isVoid { pacing.menu = nil }
         return (ending, isCancelled, pacing)
     }
 

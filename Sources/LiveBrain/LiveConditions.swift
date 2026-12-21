@@ -3,6 +3,46 @@ import Vision
 import os
 import SkySteerCore
 
+/// A typed value is relevant until the next edit or change of target. Stored
+/// only for the current instruction. No pending Return is stored or replayed.
+struct TypedReview {
+    let turn: Int
+    let text: String
+    let pid: Int32?
+    let field: ElementRef?
+    var postedAt: Double
+    let address: Bool
+    let isSearch: Bool
+
+    func permitsImmediateReturn(_ command: LiveCommand, after last: LiveCommand?, in turn: Int) -> Bool {
+        address && self.turn == turn && last == .type(text) && command == .key(KeyChord("return")!)
+    }
+
+    /// Only a locally bound browser address can be submitted in the same
+    /// reply. For search results, the model must see the new highlight too.
+    @MainActor func check(desktop: LiveDesktop, focus: LiveTarget, frame: LiveFrame, sameReply: Bool) -> Bool {
+        guard let pid, desktop.frontApp()?.pid == pid, focus.isPassword != true else { return false }
+        if let field, focus.element != field || !focus.isTextInput { return false }
+        if focus.isTextInput, let current = focus.element {
+            guard current.pid == pid, desktop.focusedElement() == current else { return false }
+            if let value = desktop.text(of: current) {
+                if address { return value == text }
+                return !sameReply && (isSearch ? value == text : value.contains(text))
+            }
+        }
+        // An opaque control has to be inspected in a *new* screenshot.
+        // An unchanged capture with a newer check time cannot show the edit.
+        return !sameReply && frame.capturedAt > postedAt
+    }
+}
+
+extension LiveCommand {
+    var pressesReturn: Bool {
+        if case .key(let chord) = self { return chord.key == "return" || chord.key == "numpadenter" }
+        return false
+    }
+}
+
 /// Conditions are local, bounded and fail closed. They cannot ask macOS to execute arbitrary code.
 enum LiveCondition: Equatable {
     case browser, field, text(String), click(String), invalid

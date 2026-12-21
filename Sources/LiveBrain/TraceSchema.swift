@@ -13,7 +13,7 @@ enum TraceSchema {
         // Only in logs of versions that asked for approval.
         "approval_asked", "approval_answered",
         "task_continued", "checking_result", "looked_closer", "strategy_started", "strategy_used", "navigation_recovery",
-        "menu_window", "menu_change", "menu_uncertain", "menu_crop_unavailable", "navigation_blocked",
+        "menu_window", "menu_change", "menu_uncertain", "menu_crop_unavailable", "navigation_blocked", "return_withheld",
         // Lengths only: notes and answers are task content.
         "note_kept", "answer_given",
         // The talk key, and the moment the words said with it were back.
@@ -50,7 +50,7 @@ enum TraceSchema {
         // Why a command was refused.
         "blocked_app", "blocked_key", "cancelled", "declined", "display_changed", "focus_changed", "front_app", "half_heard",
         "no_app", "not_in_front", "open_failed", "outside", "own_window", "password", "speaking", "stale", "stopped",
-        "target_changed", "unknown_target", "window_changed",
+        "target_changed", "unknown_target", "window_changed", "unconfirmed_text",
         "held", "not_held",
         // Why a request was cancelled.
         "words", "speech", "stop", "screen",

@@ -5,13 +5,14 @@ import Foundation
 struct MenuTransition {
     let pixel: CGPoint
     let hover: Bool
-    let input: Double
+    private(set) var input: Double
     let geometry: LiveGeometry
     let signature: [UInt8]
     let pid: Int32?
     let explicit: Bool
     private let windows: [WindowStamp]
     private let pixels: [UInt8]
+    private var remaining = 4
 
     init?(step: Step, native: Bool, live: Bool, holding: Bool, before: LiveFrame, input: Double,
           pid: Int32? = nil, windows: [WindowStamp] = [], afterMove: CGPoint? = nil) {
@@ -20,10 +21,10 @@ struct MenuTransition {
         case .move(let x, let y):
             pixel = CGPoint(x: x, y: y)
             hover = true
-        case .key:
+        case .key(let chord):
             // Many custom menus open at the pointer via a shortcut. If
             // this ends the batch the next picture should include that area.
-            guard let afterMove else { return nil }
+            guard let afterMove, !["return", "numpadenter", "escape", "tab"].contains(chord.key) else { return nil }
             pixel = afterMove
             hover = false
         case .click(let x, let y, let kind):
@@ -39,6 +40,41 @@ struct MenuTransition {
         self.windows = windows
         explicit = native || step.name == "menu" || (step.name == "click" && !hover)
         pixels = before.pixels
+    }
+
+    /// A palette can stay open across inspection, typing and changing the
+    /// highlighted row. Bound its lifetime and never follow it into another
+    /// document. The executor still checks the actual click independently.
+    func continuing(pid front: Int32?, windows current: [WindowStamp], geometry: LiveGeometry) -> Self? {
+        guard let pid, pid == front, geometry == self.geometry, remaining > 0 else { return nil }
+        func document(_ list: [WindowStamp]) -> WindowStamp? {
+            list.first { !$0.isOwn && $0.pid == pid && $0.layer == 0 }
+        }
+        guard document(windows) == document(current) else { return nil }
+        var next = self
+        next.remaining -= 1
+        return next
+    }
+
+    func editing(_ command: LiveCommand, at time: Double) -> Self? {
+        switch command {
+        case .type(let text):
+            guard !text.contains(where: { $0.isNewline || $0 == "\t" }) else { return nil }
+        case .key(let chord):
+            guard chord.description == "cmd+a" ||
+                (chord.modifiers.isEmpty && ["up", "down", "left", "right", "delete", "forwarddelete"].contains(chord.key))
+            else { return nil }
+        default: return nil
+        }
+        var next = self
+        next.input = time
+        return next
+    }
+
+    func covers(_ point: CGPoint?, in current: [WindowStamp]) -> Bool {
+        guard let point, let window = WindowList.front(at: point, in: current),
+              window.pid == pid, !window.isOwn else { return false }
+        return window.layer > 0 || window == windows.first { !$0.isOwn && $0.pid == pid && $0.layer == 0 }
     }
 
     /// Compare actual color samples once at the end of the dwell. Dark themes

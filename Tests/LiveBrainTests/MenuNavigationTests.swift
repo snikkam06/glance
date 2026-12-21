@@ -131,6 +131,95 @@ import XCTest
         XCTAssertEqual(calls.count, 1)
     }
 
+    func testSearchRequiresAFreshDecisionAndNeverQueuesReturn() async throws {
+        let field = try XCTUnwrap(desktop.focused.element)
+        desktop.texts[field] = "sample"
+        let sink = sink
+        await finish(start([["key f6", "type sample", "key return", "key space"], ["key return"], ["done"]]) { n, body in
+            guard n == 2 else { return }
+            XCTAssertEqual(sink.actions, [.key(KeyChord("f6")!), .text("sample")])
+            let input = body["input"] as? [[String: Any]]
+            XCTAssertTrue(input?.contains { ($0["content"] as? String)?.contains("Return and later lines did not run") == true } == true)
+            let parts = input?.last?["content"] as? [[String: Any]]
+            XCTAssertTrue((parts?.first?["text"] as? String)?.contains("highlighted") == true)
+            XCTAssertTrue(parts?.contains { ($0["type"] as? String) == "input_image" } == true)
+        })
+        XCTAssertEqual(sink.actions, [.key(KeyChord("f6")!), .text("sample"), .key(KeyChord("return")!)])
+    }
+
+    func testMismatchStillBlocksANewReturnAndDependentActions() async throws {
+        let field = try XCTUnwrap(desktop.focused.element)
+        desktop.texts[field] = "sa"
+        await finish(start([["type sample", "wait 1", "key numpadenter"], ["key return", "key space"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.text("sample")])
+        XCTAssertTrue(events.events.contains { $0.reason == .staleTarget })
+    }
+
+    func testSearchFieldRejectsAQueryAppendedToOldText() async throws {
+        desktop.focused = known("", role: "AXSearchField")
+        desktop.texts[try XCTUnwrap(desktop.focused.element)] = "old sample"
+        await finish(start([["type sample"], ["key return", "key space"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.text("sample")])
+    }
+
+    func testOpaqueSearchRequiresANewerPictureAndASeparateSelection() async throws {
+        desktop.focused = known("", role: "AXGroup")
+        let brain = start([["move 60 40", "key f5", "type sample", "key return"], ["key numpadenter"], ["done"]])
+        let sent = await waitUntil { self.sink.actions.last == .text("sample") }
+        XCTAssertTrue(sent)
+        let result = makeFrame(id: 2, mark: CGRect(x: 35, y: 30, width: 80, height: 12), signature: calm)
+        frames.latest = LiveFrame(id: 2, jpeg: result.jpeg, geometry: result.geometry, capturedAt: nowMs(),
+                                  signature: calm, pixels: result.pixels, width: result.width, height: result.height)
+        await finish(brain)
+        XCTAssertEqual(sink.actions, [.move(CGPoint(x: 60, y: 40)), .key(KeyChord("f5")!), .text("sample"),
+                                      .key(KeyChord("numpadenter")!)])
+    }
+
+    func testFrozenOpaqueSearchRefusesReturnAndEventuallyPauses() async {
+        desktop.focused = known("", role: "AXGroup")
+        await finish(start([["type sample", "key return"], ["key return"], ["key return"], ["key return"], ["key right"]]))
+        XCTAssertEqual(sink.actions, [.text("sample")])
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testFrameDuringFocusWaitDoesNotVerifyLaterText() async {
+        desktop.focused = known("", role: "AXGroup")
+        let frames = frames, sink = sink
+        desktop.onFocus = {
+            guard frames.latest?.id == 1, sink.actions.last == .key(KeyChord("f5")!) else { return }
+            frames.latest = makeFrame(id: 2)
+        }
+        await finish(start([["key f5", "type sample"], ["key return", "key space"], ["done"]]))
+        XCTAssertEqual(frames.latest?.id, 2)
+        XCTAssertEqual(sink.actions, [.key(KeyChord("f5")!), .text("sample")])
+    }
+
+    func testLineBreakCannotSubmitAnUnseenQuery() async {
+        desktop.focused = known("", role: "AXGroup")
+        await finish(start([["type sample\\nmore", "key right"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.text("sample")])
+    }
+
+    func testMultilineTextAreaRetainsLineBreaks() async {
+        desktop.focused = known("", role: "AXTextArea")
+        await finish(start([["type sample\\nmore"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.text("sample"), .key(KeyChord("return")!), .text("more")])
+    }
+
+    func testMultilineExceptionDoesNotFollowFocusOutOfTheEditor() async {
+        desktop.focused = known("", role: "AXTextArea")
+        desktop.onFocus = { [weak desktop, sink] in
+            if sink.actions.last == .text("sample") { desktop?.focused = known("", role: "AXTextField") }
+        }
+        await finish(start([["type sample\\nmore"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.text("sample")])
+    }
+
+    func testNavigationKeyNeedsAnotherLookBeforeReturn() async {
+        await finish(start([["key down", "key return", "key space"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.key(KeyChord("down")!)])
+    }
+
     func testNearbyRepeatedMenuAttemptsReplanWithoutSendingAgain() async {
         await finish(start([["menu 80 30 click"], ["menu 82 31 click"], ["menu 79 29 click", "key return"],
                             ["menu 80 31 click", "click 20 20"]]))

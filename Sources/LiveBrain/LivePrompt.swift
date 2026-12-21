@@ -59,10 +59,10 @@ public enum LivePrompt {
         then you receive a new image; stop earlier when the next command depends on seeing the result.
         Prefer open_app and known shortcuts. For menus, including custom ones, use menu x y click on the opener or menu x y right for a context menu. \
         Use menu x y hover on a visible submenu parent. End the reply at each level. Check the new image for the expanded list, \
-        then click the visible final row. For a menu shortcut at the pointer, use move then key and end the reply. \
+        then use menu x y click on the exact visible result. For a menu shortcut at the pointer, use move then key and end the reply. \
         If the menu does not respond, switch to keyboard navigation or command search. \
-        Confirm the highlighted item before Return. Group predictable steps like focus, type and Return in one reply \
-        when the target is certain. \(transition) The app automatically watches \
+        After typing a search or moving a selection, end the reply. Verify the full text and highlighted result on the new image \
+        before Return. Correct incomplete input first. \(transition) The app automatically watches \
         for screen changes after input. Omit routine waits and only wait while a necessary result is visibly pending.
         A result that says sent means macOS took the input, not that it worked: the next image tells. When the instruction is \
         complete, the last line is done. If you write done right after a command, you get one more image to check it.
@@ -109,6 +109,7 @@ public enum LivePrompt {
         Every command really happens on the user's Mac and nobody is asked first. Send, submit, buy, delete or share something \
         only when the instruction asks for it, and only once.
         Reply with one command line only, no other text. After it runs, you receive a new image.
+        Verify the full text and highlighted result on the new image before Return. \
         End with done only after a screenshot shows the result. In type, write a line break as \\n.
         Commands:
 

@@ -56,11 +56,38 @@ import SkySteerCore
         XCTAssertTrue(prompt.contains("click_label Details"))
 
         desktop.front = (42, "com.apple.Safari")
+        let field = try XCTUnwrap(desktop.focused.element)
+        desktop.texts[field] = ""
+        desktop.onFocus = { [weak desktop, sink] in
+            if sink.actions.last == .text("test") { desktop?.texts[field] = "test" }
+        }
         await finish(start([["open_app Safari", "await_browser", "key cmd+l", "await_field", "type test", "key return"], ["done"]]))
         XCTAssertEqual(desktop.opened, ["Safari"])
         XCTAssertEqual(sink.actions, [.key(KeyChord("cmd+l")!), .text("test"), .key(KeyChord("return")!)])
         XCTAssertEqual(metrics.localActions, 2)
         XCTAssertEqual(calls.count, 2)
+    }
+
+    func testBrowserAddressSubmissionRequiresTheEntireBoundValue() async throws {
+        desktop.front = (42, "com.apple.Safari")
+        let field = try XCTUnwrap(desktop.focused.element)
+        desktop.texts[field] = "test.example/other"
+        await finish(start([["key cmd+l", "await_field", "type test", "key return", "key down"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.key(KeyChord("cmd+l")!), .text("test")])
+        XCTAssertTrue(events.events.contains { $0.reason == .staleTarget })
+    }
+
+    func testUnreadableAddressDoesNotSubmitInTheSameReply() async {
+        desktop.front = (42, "com.apple.Safari")
+        await finish(start([["key cmd+l", "await_field", "type test", "key return"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.key(KeyChord("cmd+l")!), .text("test")])
+    }
+
+    func testBrowserSuggestionChangeRequiresAnotherLookEvenWithExactValue() async throws {
+        desktop.front = (42, "com.apple.Safari")
+        desktop.texts[try XCTUnwrap(desktop.focused.element)] = "test"
+        await finish(start([["key cmd+l", "await_field", "type test", "key down", "key return"], ["done"]]))
+        XCTAssertEqual(sink.actions, [.key(KeyChord("cmd+l")!), .text("test"), .key(KeyChord("down")!)])
     }
 
     func testFieldAfterInputRequiresAnotherCaptureCheck() async {
