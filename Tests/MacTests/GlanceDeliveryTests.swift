@@ -39,9 +39,9 @@ final class GlanceDeliveryTests: XCTestCase {
         XCTAssertThrowsError(try EventSink.checkRecipient(target, hit: 123, front: nil))
         XCTAssertThrowsError(try EventSink.checkRecipient(target, hit: 123, front: 77))
         let primary = CGRect(x: 0, y: 0, width: 1470, height: 956)
-        XCTAssertEqual(EventSink.appKitPoint(CGPoint(x: 264.25, y: 103.5), primary: primary),
+        XCTAssertEqual(PointerDestination.appKitPoint(CGPoint(x: 264.25, y: 103.5), primary: primary),
                        CGPoint(x: 264.25, y: 852.5))
-        XCTAssertEqual(EventSink.appKitPoint(CGPoint(x: -50, y: -20), primary: primary), CGPoint(x: -50, y: 976))
+        XCTAssertEqual(PointerDestination.appKitPoint(CGPoint(x: -50, y: -20), primary: primary), CGPoint(x: -50, y: 976))
     }
 
     func testIndependentPointerEventsAreWindowDirectedWithoutPosting() throws {

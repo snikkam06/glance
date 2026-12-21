@@ -55,7 +55,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
             guard Thread.isMainThread, let point = events.first?.location else { throw Rejection.inputFailed }
             try MainActor.assumeIsolated {
                 let screen = CGDisplayBounds(CGMainDisplayID())
-                let cocoa = Self.appKitPoint(point, primary: screen)
+                let cocoa = PointerDestination.appKitPoint(point, primary: screen)
                 let hit = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
                 try Self.checkRecipient(target, hit: hit, front: NSWorkspace.shared.frontmostApplication?.processIdentifier)
             }
@@ -107,12 +107,6 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         case .move(let point), .click(let point, 1), .rightClick(let point): return point
         default: return nil
         }
-    }
-
-    /// Only the AppKit hit test uses a lower-left origin. Quartz events
-    /// already use global display points, including on Retina displays.
-    static func appKitPoint(_ point: CGPoint, primary: CGRect) -> CGPoint {
-        CGPoint(x: point.x, y: primary.maxY - point.y)
     }
 
     static func checkRecipient(_ target: PointerDestination, hit: Int, front: pid_t?) throws {

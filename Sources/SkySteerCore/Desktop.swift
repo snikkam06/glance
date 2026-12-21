@@ -83,6 +83,12 @@ package struct PointerDestination: Equatable, Sendable {
         self.window = window
         self.origin = origin
     }
+
+    /// Only the AppKit hit test uses a lower-left origin. Quartz events
+    /// already use global display points, including on Retina displays.
+    package static func appKitPoint(_ point: CGPoint, primary: CGRect) -> CGPoint {
+        CGPoint(x: point.x, y: primary.maxY - point.y)
+    }
 }
 
 /// A device may construct its event pair before entering the critical section.
