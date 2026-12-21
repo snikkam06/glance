@@ -21,6 +21,37 @@ import XCTest
         func pointerPosted(_ action: InputAction) { actions.append(action) }
     }
 
+    func testOnlyCheckedForegroundMenuAndHoverTargetsAlignTheCursor() async throws {
+        let sink = Sink(), gate = LiveGate(), desktop = FakeDesktop()
+        let frame = makeFrame(id: 1)
+        let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame))
+        var context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList,
+                                  front: 42, alignMenuPointer: true)
+        func perform(_ line: String) async throws {
+            let result = await executor.perform(try Step(line: line), context)
+            XCTAssertTrue(result.ran)
+        }
+        try await perform("menu 70 20 right")
+        try await perform("move 60 70")
+        try await perform("click 40 40")
+        context.followingMenu = true
+        try await perform("click 80 80")
+        context.alignMenuPointer = false
+        try await perform("menu 70 20 hover")
+        context.alignMenuPointer = true
+        desktop.front = (71, "com.example.other")
+        try await perform("menu 70 20 click")
+        XCTAssertEqual(sink.destinations.map { $0?.alignCursor }, [true, true, false, true, false, false])
+        desktop.front = (42, "com.example.editor")
+        desktop.targets = [known("Secret", role: "AXTextField", isPassword: true)]
+        let blocked = await executor.perform(try Step(line: "menu 70 20 hover"), context)
+        XCTAssertFalse(blocked.ran)
+        gate.advance(stop: true)
+        let stopped = await executor.perform(try Step(line: "menu 70 20 hover"), context)
+        XCTAssertFalse(stopped.ran)
+        XCTAssertEqual(sink.destinations.count, 6)
+    }
+
     func testWindowUnderPointReceivesClickAndScrollOnlyAfterChecks() async throws {
         let sink = Sink(), gate = LiveGate(), desktop = FakeDesktop(), capsule = Capsule()
         desktop.capsule = capsule

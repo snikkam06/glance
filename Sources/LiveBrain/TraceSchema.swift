@@ -13,6 +13,7 @@ enum TraceSchema {
         // Only in logs of versions that asked for approval.
         "approval_asked", "approval_answered",
         "task_continued", "checking_result", "looked_closer", "strategy_started", "strategy_used", "navigation_recovery",
+        "menu_window", "menu_change", "menu_uncertain", "menu_crop_unavailable", "navigation_blocked",
         // Lengths only: notes and answers are task content.
         "note_kept", "answer_given",
         // The talk key, and the moment the words said with it were back.

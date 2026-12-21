@@ -4,6 +4,37 @@ import XCTest
 @testable import MacDesktop
 
 final class GlanceDeliveryTests: XCTestCase {
+    func testAlignmentHappensOnceBeforeDirectedClickAndNeverDuringPreparation() throws {
+        let sink = EventSink(), point = CGPoint(x: 310, y: 210)
+        var destination = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
+        let click = InputAction.click(point, count: 1)
+        XCTAssertNil(EventSink.alignment(for: click, destination: destination))
+        destination.alignCursor = true
+        for action in [click, .rightClick(point), .move(point)] {
+            XCTAssertEqual(EventSink.alignment(for: action, destination: destination), point)
+        }
+        for action in [InputAction.dragDown(point), .dragMove(point), .dragUp(point), .scroll(point, lines: 2)] {
+            XCTAssertNil(EventSink.alignment(for: action, destination: destination))
+        }
+        guard case .pointer(_, let events) = try sink.delivery(for: click, destination: destination) else { return XCTFail() }
+        var sequence: [String] = []
+        try EventSink.deliverPointer(events, align: point, busy: { false }, warp: {
+            XCTAssertEqual($0, point)
+            sequence.append("align")
+            return .success
+        }, send: {
+            XCTAssertEqual(NSEvent(cgEvent: $0)?.windowNumber, destination.window)
+            sequence.append($0.type == .leftMouseDown ? "down" : "up")
+        })
+        XCTAssertEqual(sequence, ["align", "down", "up"])
+        for held in [true, false] {
+            XCTAssertThrowsError(try EventSink.deliverPointer(events, align: point, busy: { held }, warp: { _ in
+                XCTAssertFalse(held)
+                return .failure
+            }, send: { _ in XCTFail("Unsafe or failed alignment must suppress the click") }))
+        }
+    }
+
     func testAllPointerEventsAreWindowDirectedWithoutPosting() throws {
         let sink = EventSink(), point = CGPoint(x: 310, y: 210)
         let destination = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))

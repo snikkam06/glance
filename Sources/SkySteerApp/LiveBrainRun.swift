@@ -143,6 +143,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         let gate = LiveGate()
         let screen = Self.screen(closing: gate, onFailure: callbacks.onCaptureStopped)
         var options = LiveOptions(config: config)
+        options.alignMenuPointer = UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true
         options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
             UserDefaults.standard.bool(forKey: "adaptiveReasoning")
         options.liveMode = config.provider == .openAI && key == PlanAccess.reference &&

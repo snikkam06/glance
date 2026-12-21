@@ -13,11 +13,15 @@ In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start No
 
 Glance can open a menu, right-click for a context menu or hover over a submenu row. Each menu step ends the current batch of commands. Glance watches for the list to expand before taking the next look. A row can light up before its submenu appears, so a hover allows up to 480 ms for expansion plus a short settling period. This works from screen changes even when an app draws its own menus.
 
-Live Mode also takes a fresh look after a right-click or a click on a menu control identified by Accessibility. If similar pointer actions and shortcuts recur on similar screens, Glance asks the model to check progress and try a different route if needed. Adaptive reasoning can raise the effort for that next decision. Some apps read the physical mouse position and ignore the independent pointer. Keyboard navigation or command search can help in those apps.
+**Use Mac pointer for menus** is on by default. Glance moves the Mac pointer to the checked foreground target for hover, opening menus and the next menu selection. This helps apps that read the system pointer position. The pointer stays at the last target. Clicks still go directly to the checked window. End Execute and turn this setting off to keep the Mac pointer independent. Use **Esc** to pause before taking over.
+
+Live Mode also watches for menus after a right-click, a click on a native menu control or a move followed by a keyboard shortcut. It checks for a new pop-up window and local color changes. If the result is unclear, it can show the model the area around the target without assuming that a menu appeared.
+
+Similar navigation on similar screens prompts a change of strategy. Adaptive reasoning can raise the effort for that next decision. On a matching screen in the same window, Glance withholds a third visit to the same menu target or a fourth attempt at the same move and shortcut. This also drops later commands in that reply. If the model tries the blocked route again, the task pauses. Ordinary changes of menu level and different rows can still proceed.
 
 ## What leaves the Mac
 
-Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step, Glance can include a close-up of the changed area automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
+Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
 
 Act while speaking can use up to two preview updates per utterance. When the same screen is still visible an updated transcript can steer an in-flight preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
 

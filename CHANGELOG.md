@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The new **Use Mac pointer for menus** setting moves the system pointer for foreground menus and hover by default. Live Mode checks pop-up windows and low-contrast color changes, shows nearby controls when uncertain and blocks repeated menu routes even after intervening commands.
 - Glance checks each menu level on a fresh screen, waits for delayed submenus and can zoom in on small rows. Live Mode recognizes repeated navigation even when the pointer lands a few pixels away.
 - The agent pointer stays visible for quick shortcuts and holds the last pointer target for at least half a second on completion. It faces inward at screen edges, and finishing one task no longer hides the next task’s pointer.
 - ChatGPT subscription tasks keep a persistent WebSocket and reuse the previous response. Incomplete replies and optional voice previews stay separate from new commands. A temporary connection failure can recover during the same task.

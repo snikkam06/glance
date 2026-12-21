@@ -126,6 +126,37 @@ extension LiveFrameSource {
 
 /// Compare progress at decision boundaries. Exact actions are transient, never serialized.
 struct ProgressWatch {
+    /// A sparse color sample prevents an equal-brightness submenu from being
+    /// mistaken for the previous screen. Do not retain the capture itself.
+    struct Colors {
+        private var samples: [UInt8] = []
+
+        init(_ frame: LiveFrame) {
+            guard frame.width > 0, frame.height > 0,
+                  frame.pixels.count == frame.width * frame.height * 4 else { return }
+            for y in stride(from: 0, to: frame.height, by: 16) {
+                for x in stride(from: 0, to: frame.width, by: 16) {
+                    let i = (y * frame.width + x) * 4
+                    samples.append(frame.pixels[i])
+                    samples.append(frame.pixels[i + 1])
+                    samples.append(frame.pixels[i + 2])
+                }
+            }
+        }
+
+        func matches(_ other: Colors) -> Bool {
+            guard samples.count == other.samples.count else { return false }
+            var hits = 0
+            for i in stride(from: 0, to: samples.count, by: 3) {
+                if (i...i + 2).contains(where: { abs(Int(samples[$0]) - Int(other.samples[$0])) > 6 }) {
+                    hits += 1
+                    if hits >= 6 { return false }
+                }
+            }
+            return true
+        }
+    }
+
     struct Entry {
         let action: LiveCommand
         let pid: Int32?
@@ -134,10 +165,12 @@ struct ProgressWatch {
         let image: [UInt8]
         let geometry: LiveGeometry
         var menu = false
+        var colors: Colors?
 
         func matches(_ other: Entry) -> Bool {
             guard pid == other.pid, window == other.window, focus == other.focus,
                   geometry == other.geometry, !SceneClock.differs(image, other.image) else { return false }
+            if let colors, let prior = other.colors, !colors.matches(prior) { return false }
             if action == other.action { return true }
             // Minor re-aiming on the same menu row must not restart the retry
             // budget. Keep exact comparisons for other work such as drawing.
@@ -152,7 +185,7 @@ struct ProgressWatch {
         }
     }
     private var entries: [Entry] = []
-    private struct Route {
+    fileprivate struct Route {
         let commands: [LiveCommand]
         let pid: Int32
         let geometry: LiveGeometry
@@ -181,6 +214,71 @@ struct ProgressWatch {
     }
     private var routes: [Route] = []
 
+    /// Unlike the advisory route check, this budget is per document, on a
+    /// matching screen, and is consulted *before* dispatch, even mid-reply.
+    struct Visit {
+        fileprivate let route: Route
+        fileprivate let window: Int
+        fileprivate let focus: ElementRef?
+        fileprivate let menu: Bool
+        let colors: Colors
+
+        func matches(_ other: Visit) -> Bool {
+            guard window == other.window, focus == other.focus, route.resembles(other.route),
+                  !SceneClock.differs(route.screen, other.route.screen), colors.matches(other.colors) else { return false }
+            if case .move(let x, let y) = route.commands.first, case .move(let u, let v) = other.route.commands.first {
+                return abs(x - u) <= 12 && abs(y - v) <= 5
+            }
+            return true
+        }
+    }
+    private var visits: [Visit] = []
+    private var denied: [Visit] = []
+    private var navigationStalled = false
+
+    func visit(_ step: Step, after previous: LiveCommand?, pid: Int32?, windows: [WindowStamp],
+               focus: ElementRef?, frame: LiveFrame) -> Visit? {
+        guard let pid, let window = windows.first(where: { !$0.isOwn && $0.pid == pid && $0.layer == 0 }),
+              frame.signature.count == Signature.columns * Signature.rows else { return nil }
+        let commands: [LiveCommand]
+        var menu = step.name == "menu"
+        switch step.command {
+        case .click(_, _, let kind):
+            menu = menu || kind == .right
+            commands = [step.command]
+        case .move: commands = [step.command]
+        case .key:
+            guard let previous, case .move = previous else { return nil }
+            commands = [previous, step.command]
+        default: return nil
+        }
+        return Visit(route: Route(commands: commands, pid: pid, geometry: frame.geometry, screen: frame.signature),
+                     window: window.id, focus: commands.count > 1 ? focus : nil, menu: menu, colors: Colors(frame))
+    }
+
+    mutating func blocks(_ visit: Visit) -> Bool {
+        if denied.contains(where: { $0.matches(visit) }) {
+            navigationStalled = true
+            return true
+        }
+        let limit = visit.route.commands.count == 1 ? 2 : 3
+        guard visits.filter({ $0.matches(visit) }).count >= limit else { return false }
+        denied = Array((denied + [visit]).suffix(4))
+        return true
+    }
+
+    mutating func dispatched(_ command: LiveCommand, visit: Visit?, native: Bool) {
+        switch command {
+        case .type, .scroll, .drag, .hold:
+            visits.removeAll()
+            denied.removeAll()
+        default: break
+        }
+        guard let visit, visit.menu || native || visit.route.commands.count > 1 ||
+            visits.contains(where: { $0.matches(visit) }) else { return }
+        visits = Array((visits + [visit]).suffix(12))
+    }
+
     /// Intervening clicks and slight aim changes can hide repeated attempts
     /// to open the same menu. Advise a different route without treating a
     /// similar screen as proof that an edit failed or should be repeated.
@@ -202,7 +300,7 @@ struct ProgressWatch {
     private var refused: Entry?
     private(set) var strikes = 0
     private(set) var labelFailures = 0
-    var stalled: Bool { strikes >= 2 || labelFailures >= 3 }
+    var stalled: Bool { navigationStalled || strikes >= 2 || labelFailures >= 3 }
     mutating func failedCondition() { labelFailures += 1 }
 
     mutating func repeats(_ attempt: Entry) -> Bool {

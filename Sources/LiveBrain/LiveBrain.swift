@@ -776,7 +776,7 @@ public struct Sent: Sendable {
             }
             if let ending = result.ending, pending.isEmpty, !stopRequested {
                 // Someone who asks for a hard task wants it tried another way before it is given up.
-                if case .stuck = ending, options.profile.pushesBackOnStuck, !verifying, !ledger.work.readOnly, !mustHold, pushbacks < Self.maxPushbacks {
+                if case .stuck = ending, !progress.stalled, options.profile.pushesBackOnStuck, !verifying, !ledger.work.readOnly, !mustHold, pushbacks < Self.maxPushbacks {
                     pushBack()
                     continue
                 }
@@ -1031,10 +1031,20 @@ public struct Sent: Sendable {
                 }
             }
         }
-        if let menu, closeUp == nil, menu.geometry == frame.geometry {
-            closeUp = menu.expandedRegion(in: frame)
+        let windows = desktop.windows()
+        if let menu, closeUp == nil, menu.geometry == frame.geometry, menu.pid == front?.pid,
+           !LiveHardLines.isBlocked(bundleID: front?.bundleID) {
+            if let region = menu.popupRegion(in: windows) {
+                closeUp = region
+                taskLog?.write("menu_window")
+            } else if let region = menu.expandedRegion(in: frame) ?? menu.colorRegion(in: frame) {
+                closeUp = region
+                taskLog?.write("menu_change")
+            }
             if closeUp == nil {
-                request.focus += " No clear menu expansion detected. Check whether the action succeeded. If the pointer had no effect, try keyboard navigation or search."
+                if menu.explicit || !menu.hover { closeUp = menu.contextualRegion }
+                taskLog?.write("menu_uncertain")
+                request.focus += " No clear menu expansion detected. Check the area around the pointer before acting. If nothing opened, use keyboard navigation or search. Never click a guessed row."
             } else {
                 request.focus += " Inspect the changed area. Did the menu expand, close or complete the action? Never repeat a possible selection."
             }
@@ -1043,7 +1053,10 @@ public struct Sent: Sendable {
             do {
                 request.detail = try frame.detail(x: region.minX, y: region.minY, width: region.width, height: region.height)
                 taskLog?.write("looked_closer")
-            } catch { request.focus += " The part you asked for could not be shown." }
+            } catch {
+                if menu != nil { taskLog?.write("menu_crop_unavailable") }
+                request.focus += " The close-up is unavailable. Use the whole screen."
+            }
         }
         closeUp = nil
         request.notes = ledger.notesBlock
@@ -1054,7 +1067,6 @@ public struct Sent: Sendable {
         }
         (scrolledFrom, wroteNote) = (nil, false)
         let utterance = utterance
-        let windows = desktop.windows()
         let (pieces, continuation) = AsyncThrowingStream<Piece, Error>.makeStream()
         turnCount += 1
         var metadata: [String: Any] = ["request": turnCount]
@@ -1406,11 +1418,25 @@ public struct Sent: Sendable {
             emit(LabEvent(.command, run: run, turn: turn, frameID: frame.id, verb: step.verb, point: target))
             let latest = frames.latest
             var attempt: ProgressWatch.Entry?
+            var visit: ProgressWatch.Visit?
+            if options.liveMode, step.command.sendsInput, !gate.isHolding {
+                visit = progress.visit(step, after: batch.last, pid: expectedPID, windows: resolved?.windows ?? windows,
+                                       focus: focus, frame: latest ?? frame)
+                if let visit, progress.blocks(visit) {
+                    performance?.blocked()
+                    log?.write("navigation_blocked", ["name": step.name])
+                    results.append("Blocked a repeated menu route on the same screen. This and later lines did not run. Switch to a different control, keyboard navigation or command search. Do not repeat a possible side effect.")
+                    refused = true
+                    commands += 1
+                    break
+                }
+            }
             if options.liveMode, step.command.sendsInput, batch.isEmpty, !gate.isHolding {
                 let current = latest ?? frame
                 let entry = ProgressWatch.Entry(action: step.command, pid: expectedPID,
                     window: windows.first(where: { !$0.isOwn && $0.pid == expectedPID })?.id,
-                    focus: focus, image: current.signature, geometry: current.geometry, menu: step.name == "menu")
+                    focus: focus, image: current.signature, geometry: current.geometry, menu: step.name == "menu",
+                    colors: visit?.colors)
                 if progress.repeats(entry) {
                     performance?.blocked()
                     results.append("Repeated action or navigation cycle with no visible progress. This line and the rest did not run. Change strategy.")
@@ -1424,7 +1450,9 @@ public struct Sent: Sendable {
             lastGuardMs = nil
             let context = StepContext(run: run, turn: turn, frame: resolved?.frame ?? frame,
                                       windows: resolved?.windows ?? windows, front: expectedPID, focus: focus,
-                                      expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField : nil)
+                                      expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField : nil,
+                                      alignMenuPointer: options.alignMenuPointer,
+                                      followingMenu: menu?.pid == expectedPID && menu != nil && pacing.input == nil)
             let task = Task { [executor] in await executor.perform(step, context) }
             running = task
             let outcome = await task.value
@@ -1456,6 +1484,7 @@ public struct Sent: Sendable {
                     acted = true
                     if step.verb != "move" { missedTargets = 0 }
                     if options.liveMode {
+                        progress.dispatched(step.command, visit: visit, native: executor.menuTarget)
                         if var attempt {
                             if executor.menuTarget, step.command.isPointer { attempt.menu = true }
                             progress.sent(attempt)
@@ -1508,11 +1537,13 @@ public struct Sent: Sendable {
                     pixel.map { ClickResult(before: before, pixel: CGPoint(x: $0.0, y: $0.1), at: now) }
                 } : nil
                 pacing.input = now
+                let afterMove = pacing.menu?.hover == true ? pacing.menu?.pixel : nil
                 pacing.menu = outcome.ran ? MenuTransition(step: step, native: executor.menuTarget,
-                    live: options.liveMode, holding: gate.isHolding, before: latest ?? frame, input: now) : nil
+                    live: options.liveMode, holding: gate.isHolding, before: latest ?? frame,
+                    input: executor.posted?.first ?? now, pid: expectedPID, windows: context.windows, afterMove: afterMove) : nil
                 // A regular move can position the pointer for a shortcut. Only
                 // treat it as a hover when it ends the batch or targets a menu.
-                if pacing.menu != nil, step.name != "move" || executor.menuTarget {
+                if pacing.menu?.explicit == true {
                     menuBoundary = true
                     results.append("Menu step ended the reply. Any following lines did not run. Check the new image before choosing the next item.")
                     break

@@ -50,6 +50,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         let port = try listeningPort()
         guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
         let delivery = try delivery(for: action, destination: destination)
+        let alignment = Self.alignment(for: action, destination: destination)
         let release: Bool
         if case .dragUp = action { release = true } else { release = false }
         let batch = Batch(delivery: delivery, port: port)
@@ -63,10 +64,33 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                 case .keyboard(let events):
                     for event in events { event.post(tap: .cghidEventTap) }
                 case .pointer(let pid, let events):
-                    for event in events { event.postToPid(pid) }
+                    try Self.deliverPointer(events, align: alignment, busy: {
+                        IsSecureEventInputEnabled() || [CGMouseButton.left, .right, .center].contains {
+                            CGEventSource.buttonState(.hidSystemState, button: $0)
+                        }
+                    }, warp: CGWarpMouseCursorPosition, send: { $0.postToPid(pid) })
                 }
             }
         }
+    }
+
+    static func alignment(for action: InputAction, destination: PointerDestination?) -> CGPoint? {
+        guard destination?.alignCursor == true else { return nil }
+        switch action {
+        case .move(let point), .click(let point, 1), .rightClick(let point): return point
+        default: return nil
+        }
+    }
+
+    /// Called inside the revocable post, never during preparation. A warp
+    /// changes the position read by polling apps without generating a second
+    /// input event. Keep every button event addressed to the checked window.
+    static func deliverPointer(_ events: [CGEvent], align point: CGPoint?, busy: () -> Bool,
+                               warp: (CGPoint) -> CGError, send: (CGEvent) -> Void) throws {
+        if let point {
+            guard !busy(), warp(point) == .success else { throw Rejection.inputFailed }
+        }
+        for event in events { send(event) }
     }
 
     private struct Batch: @unchecked Sendable {

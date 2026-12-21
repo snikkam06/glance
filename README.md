@@ -39,7 +39,7 @@ Glance keeps the recent request, screen context, and actions in mind so you can 
 
 Visi is the floating face that reacts to your voice and follows the task. Click to toggle hands-free listening, hover for controls, or right-click to preview expressions and pin the controls.
 
-**Watch the blue pointer.** It moves to Glance’s target while your mouse pointer stays where you left it. A ripple means Glance sent a click. The target app can still ignore it. You share keyboard focus and the active window, so pause before taking over.
+**Watch the blue pointer.** A ripple means Glance sent a click. The target app can still ignore it. By default Glance moves your Mac pointer for menus and hover in the active app. Turn off **Use Mac pointer for menus** in Settings to keep your pointer independent. You share keyboard focus and the active window, so pause before taking over.
 
 | Control | What it does |
 | --- | --- |
@@ -84,7 +84,7 @@ Open **Live Performance** to inspect timing and connection status. To time recog
 <details>
 <summary><strong>Pointer compatibility and accessibility</strong></summary>
 
-Glance routes mouse events to the checked window. Inactive windows and apps that read the physical mouse position may ignore them. If Glance can’t identify the window or macOS lacks routing support, the action fails without moving your pointer. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
+Glance routes mouse events to the checked window. Some apps also read the system pointer position. For those apps, **Use Mac pointer for menus** puts the Mac pointer at the checked target for hover, opening a menu and selecting the next row. It stays there until moved again. If Glance can’t identify the window or macOS lacks routing support, the action fails without moving your pointer. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
 
 </details>
 

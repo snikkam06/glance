@@ -5,6 +5,7 @@ public struct LiveOptions: Sendable {
     enum PromptVariant: Int, Sendable { case original = 1, current = 2, recovery = 3 }
     var promptVariant: PromptVariant = .current
     public var liveMode = false
+    public var alignMenuPointer = false
     public var adaptiveReasoning = false
     public var provider: ModelProvider = .openAI
     public var model = "gpt-6.1-terra"

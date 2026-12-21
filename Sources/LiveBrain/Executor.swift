@@ -337,6 +337,8 @@ struct StepContext {
     var front: Int32?, focus: ElementRef?
     var expectedClick: ConditionalClick?
     var requiredField: ElementRef?
+    var alignMenuPointer = false
+    var followingMenu = false
 }
 
 @MainActor final class Executor {
@@ -471,7 +473,17 @@ struct StepContext {
         if case .type = step.command, target.isTextInput, let field = target.element, target.isPassword != true {
             onTypingField(field, context)
         }
-        try await inject(step.command, points, target: target, destination: inspected.destination,
+        var destination = inspected.destination
+        if context.alignMenuPointer, !holding, speechRevision == nil,
+           let recipient = destination, recipient.pid == context.front, recipient.pid == front,
+           fronts.first?.front?.id == recipient.window, target.pid == nil || target.pid == front {
+            switch step.command {
+            case .move, .click(_, _, .right): destination?.alignCursor = true
+            case .click(_, _, .left): destination?.alignCursor = menuTarget || step.name == "menu" || context.followingMenu
+            default: break
+            }
+        }
+        try await inject(step.command, points, target: target, destination: destination,
                          seen: expected(context).frame, run: context.run)
         if case .wait = step.command {} else { earlyWakes = 0 }
         if let typed { evidence = typed }

@@ -8,13 +8,24 @@ struct MenuTransition {
     let input: Double
     let geometry: LiveGeometry
     let signature: [UInt8]
+    let pid: Int32?
+    let explicit: Bool
+    private let windows: [WindowStamp]
+    private let pixels: [UInt8]
 
-    init?(step: Step, native: Bool, live: Bool, holding: Bool, before: LiveFrame, input: Double) {
+    init?(step: Step, native: Bool, live: Bool, holding: Bool, before: LiveFrame, input: Double,
+          pid: Int32? = nil, windows: [WindowStamp] = [], afterMove: CGPoint? = nil) {
         guard !holding, live || step.name == "menu" else { return nil }
         switch step.command {
         case .move(let x, let y):
             pixel = CGPoint(x: x, y: y)
             hover = true
+        case .key:
+            // Many custom menus open at the pointer via a shortcut. If
+            // this ends the batch the next picture should include that area.
+            guard let afterMove else { return nil }
+            pixel = afterMove
+            hover = false
         case .click(let x, let y, let kind):
             guard step.name == "menu" || native || kind == .right else { return nil }
             pixel = CGPoint(x: x, y: y)
@@ -24,6 +35,64 @@ struct MenuTransition {
         self.input = input
         geometry = before.geometry
         signature = before.signature
+        self.pid = pid
+        self.windows = windows
+        explicit = native || step.name == "menu" || (step.name == "click" && !hover)
+        pixels = before.pixels
+    }
+
+    /// Compare actual color samples once at the end of the dwell. Dark themes
+    /// and tiny labels often disappear in the 64-by-40 brightness signature.
+    func colorRegion(in frame: LiveFrame) -> CGRect? {
+        let width = frame.width, height = frame.height
+        guard frame.geometry == geometry, frame.capturedAt > input,
+              CGSize(width: width, height: height) == geometry.pixels, width > 0, height > 0,
+              pixels.count == width * height * 4, frame.pixels.count == pixels.count else { return nil }
+        let area = contextualRegion
+        let step = 4
+        var bounds = CGRect.null, consecutive = 0, longest = 0
+        for y in stride(from: Int(area.minY), to: Int(area.maxY), by: step) {
+            var left = width, right = 0, changes = 0
+            for x in stride(from: Int(area.minX), to: Int(area.maxX), by: step) {
+                let i = (y * width + x) * 4
+                if abs(Int(pixels[i]) - Int(frame.pixels[i])) > 6 ||
+                   abs(Int(pixels[i + 1]) - Int(frame.pixels[i + 1])) > 6 ||
+                   abs(Int(pixels[i + 2]) - Int(frame.pixels[i + 2])) > 6 {
+                    left = min(left, x)
+                    right = x
+                    changes += 1
+                }
+            }
+            guard changes >= 4 else { consecutive = 0; continue }
+            bounds = bounds.union(CGRect(x: left, y: y, width: right - left + step, height: step))
+            consecutive += 1
+            longest = max(longest, consecutive)
+        }
+        guard longest >= 9, bounds.width >= 36, bounds.insetBy(dx: -160, dy: -50).contains(pixel),
+              bounds.width * bounds.height < area.width * area.height * 0.9 else { return nil }
+        return bounds.insetBy(dx: -32, dy: -24).intersection(CGRect(origin: .zero, size: geometry.pixels))
+    }
+
+    /// Native menus can be separate windows, including over another app.
+    /// These bounds are for reading only. They never identify a click target.
+    func popupRegion(in current: [WindowStamp]) -> CGRect? {
+        let display = geometry.display, size = geometry.pixels
+        guard let pid, display.width > 0, display.height > 0 else { return nil }
+        for window in current where window.pid == pid && !window.isOwn && window.layer > 0 && !windows.contains(window) {
+            let rect = window.bounds.offsetBy(dx: -display.minX, dy: -display.minY)
+                .applying(CGAffineTransform(scaleX: size.width / display.width, y: size.height / display.height))
+            guard rect.width >= 36, rect.height >= 32, rect.width <= 640,
+                  rect.insetBy(dx: -160, dy: -60).contains(pixel) else { continue }
+            return rect.insetBy(dx: -15, dy: -15).intersection(CGRect(origin: .zero, size: size))
+        }
+        return nil
+    }
+
+    /// Reading nearby labels is useful even when no menu appeared. Never
+    /// describe this fallback to the model as evidence of a change.
+    var contextualRegion: CGRect {
+        CGRect(x: pixel.x - 340, y: pixel.y - 320, width: 680, height: 640)
+            .intersection(CGRect(origin: .zero, size: geometry.pixels))
     }
 
     /// A highlighted row alone is too short. Look to either side of the

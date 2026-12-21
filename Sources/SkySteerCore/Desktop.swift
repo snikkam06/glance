@@ -75,6 +75,8 @@ package struct PointerDestination: Equatable, Sendable {
     package let pid: Int32
     package let window: Int
     package let origin: CGPoint
+    /// Only for a checked foreground menu or hover, never a drag or scroll.
+    package var alignCursor = false
 
     package init(pid: Int32, window: Int, origin: CGPoint) {
         self.pid = pid

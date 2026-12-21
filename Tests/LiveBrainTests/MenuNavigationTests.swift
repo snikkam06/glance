@@ -139,6 +139,96 @@ import XCTest
         XCTAssertTrue(events.events.contains { $0.reason == .stuck })
     }
 
+    func testInterleavedMenuLoopBlocksLaterLinesAndPausesOnRetry() async {
+        await finish(start([["menu 80 30 click"], ["key escape"], ["key escape", "menu 83 32 click"],
+                            ["key left", "click 79 29", "key return"], ["key up"],
+                            ["key escape", "menu 84 31 click"], ["key return"]]))
+        XCTAssertEqual(calls.count, 6)
+        XCTAssertEqual(sink.actions.filter { if case .click = $0 { return true }; return false }.count, 2)
+        XCTAssertFalse(sink.actions.contains(.key(KeyChord("return")!)))
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testRepeatedMoveShortcutIsWithheldAfterIgnoredAdvice() async {
+        await finish(start([["move 50 60", "key f3"], ["click 40 20"], ["move 52 59", "key f3"],
+                            ["click 57 36"], ["move 51 63", "key f3"], ["move 53 60", "key f3", "key return"],
+                            ["key down"], ["done"]]))
+        XCTAssertEqual(sink.actions.filter { $0 == .key(KeyChord("f3")!) }.count, 3)
+        XCTAssertFalse(sink.actions.contains(.key(KeyChord("return")!)))
+        XCTAssertTrue(sink.actions.contains(.key(KeyChord("down")!)))
+    }
+
+    func testVisitsRespectDifferentRowsDocumentsAndRealProgress() throws {
+        var watch = ProgressWatch()
+        let frame = makeFrame(id: 1, signature: calm)
+        func visit(_ line: String, window: Int = 1, image: LiveFrame? = nil) throws -> ProgressWatch.Visit {
+            let windows = [WindowStamp(id: window, pid: 42, bounds: desktop.display(), isOwn: false)]
+            return try XCTUnwrap(watch.visit(try Step(line: line), after: nil, pid: 42, windows: windows,
+                                             focus: nil, frame: image ?? frame))
+        }
+        let item = try visit("menu 70 30 hover")
+        for _ in 0..<2 { watch.dispatched(.move(x: 70, y: 30), visit: item, native: false) }
+        let otherRow = try visit("menu 70 44 hover")
+        let otherWindow = try visit("menu 70 30 hover", window: 7)
+        let otherScreen = try visit("menu 70 30 hover", image: makeFrame(id: 2, signature: calm.map { $0 + 25 }))
+        XCTAssertFalse(watch.blocks(otherRow))
+        XCTAssertFalse(watch.blocks(otherWindow))
+        XCTAssertFalse(watch.blocks(otherScreen))
+        XCTAssertTrue(watch.blocks(item))
+        watch.dispatched(.scroll(x: 70, y: 30, .down, amount: 3), visit: nil, native: false)
+        XCTAssertFalse(watch.blocks(item))
+    }
+
+    func testColorChangeWithoutBrightnessSignalAndPopupAcrossLeftEdge() throws {
+        let before = makeFrame(id: 1, signature: calm)
+        let transition = try XCTUnwrap(MenuTransition(step: try Step(line: "menu 180 60 hover"), native: false,
+            live: true, holding: false, before: before, input: 2, pid: 42, windows: desktop.windows()))
+        func changed(_ rows: Range<Int>) -> LiveFrame {
+            var pixels = before.pixels
+            for y in rows {
+                for x in 52..<170 {
+                    let i = (y * before.width + x) * 4
+                    pixels[i] += 10
+                    pixels[i + 2] -= 10
+                }
+            }
+            return LiveFrame(id: 3, jpeg: before.jpeg, geometry: before.geometry, capturedAt: 3, signature: calm,
+                             pixels: pixels, width: before.width, height: before.height)
+        }
+        XCTAssertNil(transition.colorRegion(in: changed(50..<65)))
+        let panel = changed(20..<92)
+        XCTAssertNil(transition.expandedRegion(in: panel))
+        XCTAssertFalse(ProgressWatch.Colors(before).matches(ProgressWatch.Colors(panel)))
+        XCTAssertTrue(try XCTUnwrap(transition.colorRegion(in: panel)).contains(CGPoint(x: 72, y: 88)))
+        let popup = WindowStamp(id: 17, pid: 42, bounds: CGRect(x: 35, y: 20, width: 120, height: 88), isOwn: false, layer: 101)
+        XCTAssertTrue(try XCTUnwrap(transition.popupRegion(in: [popup])).contains(popup.bounds))
+        XCTAssertNil(transition.popupRegion(in: [WindowStamp(id: 17, pid: 71, bounds: popup.bounds, isOwn: false, layer: 101)]))
+        XCTAssertTrue(transition.contextualRegion.contains(CGPoint(x: 180, y: 60)))
+    }
+
+    func testUncertainShortcutIncludesContextCropWithoutClaimingSuccess() async throws {
+        let base = try XCTUnwrap(frames.latest)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 400, 240, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+        let native = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(native, [])
+        memset(CVPixelBufferGetBaseAddress(native), 80, CVPixelBufferGetDataSize(native))
+        CVPixelBufferUnlockBaseAddress(native, [])
+        frames.latest = LiveFrame(id: 1, jpeg: base.jpeg, geometry: base.geometry, capturedAt: nowMs(),
+                                  signature: calm, pixels: base.pixels, width: base.width, height: base.height,
+                                  original: OriginalBuffer(native))
+        await finish(start([["move 90 50", "key f3"], ["done"]]) { n, body in
+            guard n == 2 else { return }
+            let input = body["input"] as? [[String: Any]]
+            let parts = input?.last?["content"] as? [[String: Any]]
+            XCTAssertEqual(parts?.filter { $0["type"] as? String == "input_image" }.count, 2)
+            XCTAssertTrue((parts?.first?["text"] as? String)?.contains("No clear menu expansion") == true)
+        })
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(sink.actions, [.move(CGPoint(x: 90, y: 50)), .key(KeyChord("f3")!)])
+    }
+
     func testChangedScreenAllowsTheSamePointOnTheNextLevel() {
         var watch = ProgressWatch()
         func item(_ y: Double, _ image: [UInt8]) -> ProgressWatch.Entry {
