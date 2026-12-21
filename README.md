@@ -84,7 +84,7 @@ Open **Live Performance** to inspect timing and connection status. To time recog
 <details>
 <summary><strong>Pointer compatibility and accessibility</strong></summary>
 
-Glance routes mouse events to the checked window. Some apps also read the system pointer position. For those apps, **Use Mac pointer for menus** puts the Mac pointer at the checked target for hover, opening a menu and selecting the next row. It stays there until moved again. If Glance can’t identify the window or macOS lacks routing support, the action fails without moving your pointer. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
+With **Use Mac pointer for menus** on, Glance uses system mouse events to hover, open menus and select rows in the foreground app. It checks which window macOS would click before sending input. The pointer stays at the target until moved again. Other mouse actions go directly to the checked window. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
 
 </details>
 
