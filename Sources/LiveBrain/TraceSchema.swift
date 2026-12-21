@@ -50,7 +50,7 @@ enum TraceSchema {
         // Why a command was refused.
         "blocked_app", "blocked_key", "cancelled", "declined", "display_changed", "focus_changed", "front_app", "half_heard",
         "no_app", "not_in_front", "open_failed", "outside", "own_window", "password", "speaking", "stale", "stopped",
-        "target_changed", "unknown_target", "window_changed", "unconfirmed_text",
+        "target_changed", "unknown_target", "window_changed", "pointer_window", "unconfirmed_text",
         "held", "not_held",
         // Why a request was cancelled.
         "words", "speech", "stop", "screen",

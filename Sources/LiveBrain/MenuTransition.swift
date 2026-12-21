@@ -71,10 +71,14 @@ struct MenuTransition {
         return next
     }
 
+    /// This only requests a fresh mouse hit test from the executor. A surface
+    /// above the menu must not turn its selection into an unchecked plain click.
     func covers(_ point: CGPoint?, in current: [WindowStamp]) -> Bool {
-        guard let point, let window = WindowList.front(at: point, in: current),
-              window.pid == pid, !window.isOwn else { return false }
-        return window.layer > 0 || window == windows.first { !$0.isOwn && $0.pid == pid && $0.layer == 0 }
+        guard let point, let pid else { return false }
+        let document = windows.first { !$0.isOwn && $0.pid == pid && $0.layer == 0 }
+        return WindowList.hit(at: point, in: current).stack.contains {
+            !$0.isOwn && $0.pid == pid && ($0.layer > 0 || $0 == document)
+        }
     }
 
     /// Compare actual color samples once at the end of the dwell. Dark themes
@@ -164,12 +168,13 @@ struct MenuTransition {
         return bounds.insetBy(dx: -2 * w, dy: -h).intersection(CGRect(origin: .zero, size: size))
     }
 
-    /// Give hover timers time to fire even after the row lights up. Stop
-    /// early for a settled expansion and bound the wait on animated screens.
+    /// A click can finish early on a settled change. During hover, closing
+    /// the previous submenu looks just like opening a new one. Wait through
+    /// the hover timer even when that first change fills a large rectangle.
     func observe(_ frames: LiveFrameSource, valid: @Sendable () -> Bool) async -> LiveFrame? {
         let fallback = input + (hover ? 480 : 200)
         let deadline = fallback + 180
-        var previous: LiveFrame?, changedAt = input, expanded = false
+        var previous: LiveFrame?, changedAt = input, canFinishEarly = false
         while valid(), !Task.isCancelled {
             let checked = frames.checkedAt
             guard let frame = frames.latest else { return nil }
@@ -178,9 +183,9 @@ struct MenuTransition {
                     changedAt = max(input, frame.capturedAt)
                 }
                 previous = frame
-                expanded = expandedRegion(in: frame) != nil
+                canFinishEarly = !hover && expandedRegion(in: frame) != nil
             }
-            if checked >= changedAt + 55, expanded || checked >= fallback { return frame }
+            if checked >= changedAt + 55, canFinishEarly || checked >= fallback { return frame }
             if nowMs() >= deadline { return checked >= fallback ? frame : nil }
             do { try await Task.sleep(for: .milliseconds(10)) } catch { return nil }
         }

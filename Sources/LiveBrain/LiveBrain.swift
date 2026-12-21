@@ -837,7 +837,7 @@ public struct Sent: Sendable {
                     return conclude(.stuck("I couldn't confirm the text or selection, so I left Return unpressed."))
                 }
                 if missedTargets >= Self.maxMisses {
-                    return conclude(.stuck("The target kept moving. Choose Continue when it settles."))
+                    return conclude(.stuck("I couldn’t confirm the pointer target. Check that the intended window is in front, then choose Continue."))
                 }
                 if idleWaits >= Self.maxIdleWaits {
                     return conclude(.stuck("The screen has not changed. Choose Continue when it is ready."))
@@ -874,10 +874,9 @@ public struct Sent: Sendable {
         }
         taskLog?.write("stuck_pushed_back", ["pushbacks": pushbacks, "effort": effort])
         history.append(["role": "user", "content": (pushbacks == Self.maxPushbacks ? "This is the last chance. " : "")
-            + "You wrote finish stuck, but the task is not finished and the user still wants it done. Try a clearly different way "
-            + "than before: for example the app's menus or its menu search, a keyboard shortcut, a right-click, another app that can "
-            + "do the job, or opening the file another way. The new image shows the screen now. "
-            + "Write finish stuck only when no different way is left."])
+            + "You wrote finish stuck, but the task is not finished and the user still wants it done. Check the new image. "
+            + "Try a different route within the user's constraints, including any limits on input methods. "
+            + "Write finish stuck if no permitted route remains."])
     }
 
     /// How a reply ended the task.
@@ -1054,7 +1053,7 @@ public struct Sent: Sendable {
             if closeUp == nil {
                 if menu.explicit || !menu.hover { closeUp = menu.contextualRegion }
                 taskLog?.write("menu_uncertain")
-                request.focus += " No clear menu expansion detected. Check the area around the pointer before acting. If nothing opened, use keyboard navigation or search. Never click a guessed row."
+                request.focus += " No clear menu expansion detected. Inspect the area around the pointer. Hover a visible submenu parent with menu x y hover. Never click a guessed row. Keep the user's input restrictions."
             } else {
                 request.focus += " Inspect the changed area. Did the menu expand, close or complete the action? Never repeat a possible selection."
             }
@@ -1465,7 +1464,7 @@ public struct Sent: Sendable {
                 if let visit, progress.blocks(visit) {
                     performance?.blocked()
                     log?.write("navigation_blocked", ["name": step.name])
-                    results.append("Blocked a repeated menu route on the same screen. This and later lines did not run. Switch to a different control, keyboard navigation or command search. Do not repeat a possible side effect.")
+                    results.append("Blocked a repeated menu route on the same screen. This and later lines did not run. Try a different permitted control. Do not repeat a possible side effect.")
                     refused = true
                     commands += 1
                     break
@@ -1493,7 +1492,8 @@ public struct Sent: Sendable {
                                       expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField ?? multilineField : nil,
                                       typedReview: step.command.pressesReturn ? typedReview : nil,
                                       alignMenuPointer: options.alignMenuPointer,
-                                      followingMenu: pacing.input == nil && menu?.covers(target, in: resolved?.windows ?? windows) == true)
+                                      followingMenu: pacing.input == nil && menu?.covers(target, in: resolved?.windows ?? windows) == true,
+                                      retryingMenu: progress.retryingMenu(visit))
             let task = Task { [executor] in await executor.perform(step, context) }
             running = task
             let outcome = await task.value
@@ -1561,6 +1561,9 @@ public struct Sent: Sendable {
                                   changed: changed, note: message))
                 }
                 if (reason == .staleTarget || reason == .windowChanged), step.command.isPointer, executor.posted == nil {
+                    if reason == .windowChanged, options.alignMenuPointer, !context.retryingMenu {
+                        progress.missed(visit, native: executor.menuTarget || context.followingMenu)
+                    }
                     missedTargets += 1
                     movingPoints = step.coordinates.map { CGPoint(x: $0.0, y: $0.1) }
                 }
@@ -1572,8 +1575,9 @@ public struct Sent: Sendable {
                              Self.recordedCommand(request: turn, step: step, outcome: outcome, action: action, state: state, wokeEarly: wokeEarly))
             results.append((action.map { "#\($0) " } ?? "") + "\(step.name): " + (wokeEarly ? "the screen changed, so the lines after it did not run; look at the new image"
                                               : outcome.forModel))
-            if case .refused(_, _, .unknownTarget, _) = outcome, step.name == "menu" || executor.menuTarget {
-                results.append("The pointer could not reach this menu. Use the app's keyboard shortcut or menu search. Verify focus and the highlighted item first.")
+            if case .refused(_, _, let reason, _) = outcome, reason == .unknownTarget || reason == .windowChanged,
+               step.name == "menu" || executor.menuTarget {
+                results.append("The pointer could not reach this menu. Check the foreground window and visible target. Do not substitute a plain click or hold at the refused point. Respect the user's input restrictions.")
             }
             // A model that counts in pixels would otherwise jump past what it meant to read.
             if outcome.ran, let asked = Step.cappedScroll(in: line) {
@@ -1655,7 +1659,7 @@ public struct Sent: Sendable {
                 }
             }
             if missedTargets == 2 {
-                results.append("The target moved twice. Prefer a visible stable control or a known keyboard shortcut. Do not repeat the same point.")
+                results.append("Two target checks failed. Choose a stable visible control within the user's constraints. Do not repeat the same point.")
             }
         }
         // A standalone wait is a request to observe. On a static screen, combine repeated short polls
@@ -1712,10 +1716,10 @@ public struct Sent: Sendable {
                 previousBatch = batch
                 if progress.recurringRoute(batch, pid: front?.pid, frame: frame), ending == nil, directive == nil {
                     log?.write("navigation_recovery")
-                    results.append("Similar navigation repeated on similar screens. Check what actually changed. If blocked, switch routes now. For a menu, use menu on one visible level at a time or use keyboard navigation or search. Never repeat a possible side effect.")
+                    results.append("Similar navigation repeated on similar screens. Check what changed. If blocked, switch routes within the user's constraints. Use menu on one visible level at a time. Never repeat a possible side effect.")
                     if adaptive { ledger.work.recover(at: .medium) }
                 } else if batch.count > 1, batchCount >= 3 {
-                    results.append("The same sequence ran \(batchCount) times. Verify progress from the new screen before any repetition. Prefer a direct shortcut.")
+                    results.append("The same sequence ran \(batchCount) times. Verify progress from the new screen before any repetition. Prefer a direct shortcut if permitted.")
                 }
             }
         }

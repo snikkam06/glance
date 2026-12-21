@@ -8,10 +8,11 @@ import XCTest
     private let calm = [UInt8](repeating: 80, count: Signature.rows * Signature.columns)
     private lazy var frames = FakeFrames(makeFrame(id: 1, signature: calm))
 
-    private func start(_ replies: [[String]], adaptive: Bool = false,
+    private func start(_ replies: [[String]], adaptive: Bool = false, align: Bool = false,
                        check: @escaping @Sendable (Int, [String: Any]) -> Void = { _, _ in }) -> LiveBrain {
         var options = LiveOptions()
         options.liveMode = true
+        options.alignMenuPointer = align
         options.settle = 10
         options.maxTurns = replies.count + 1
         options.effort = "none"
@@ -60,6 +61,7 @@ import XCTest
                            ["click 150 65"], ["done"]]) { n, body in
             if n == 1 {
                 XCTAssertTrue((body["instructions"] as? String)?.contains("menu x y hover") == true)
+                XCTAssertTrue((body["instructions"] as? String)?.contains("For pointer-only tasks") == true)
             }
             if n == 3 {
                 let input = body["input"] as? [[String: Any]]
@@ -95,6 +97,32 @@ import XCTest
         XCTAssertEqual(events.events.filter { $0.kind == .request }.compactMap(\.frameID), [1, 1, 3, 3])
     }
 
+    func testHoverWaitsPastTheGapBetweenSiblingMenus() async throws {
+        // Closing the previous submenu changes a large contiguous rectangle
+        // and can leave a quiet frame before the next hover timer fires.
+        var first = calm, second = calm
+        for y in 8..<30 {
+            for x in 30..<55 {
+                first[y * Signature.columns + x] = 20
+                second[y * Signature.columns + x] = 140
+            }
+        }
+        let before = makeFrame(id: 1, signature: first)
+        let input = nowMs() - 150
+        let gap = LiveFrame(id: 2, jpeg: before.jpeg, geometry: before.geometry, capturedAt: input + 50, signature: calm)
+        let transition = try XCTUnwrap(MenuTransition(step: Step(line: "menu 80 45 hover"), native: false,
+                                                      live: true, holding: false, before: before, input: input))
+        XCTAssertNotNil(transition.expandedRegion(in: gap))
+        frames.latest = gap
+        let replacement = Task {
+            try await Task.sleep(for: .milliseconds(80))
+            frames.latest = LiveFrame(id: 3, jpeg: before.jpeg, geometry: before.geometry, capturedAt: nowMs(), signature: second)
+        }
+        let observed = await transition.observe(frames, valid: { true })
+        try await replacement.value
+        XCTAssertEqual(observed?.id, 3)
+    }
+
     func testNamedMenuItemUsesForegroundPopupOverAnotherWindow() async {
         let point = CGPoint(x: 80, y: 40)
         let item = known("Open", role: "AXMenuItem")
@@ -113,6 +141,60 @@ import XCTest
         desktop.windowList.insert(WindowStamp(id: 12, pid: 71, bounds: desktop.display(), isOwn: false, layer: 101), at: 0)
         await finish(start([["click_label Open", "key return"]]))
         XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testNamedMenuItemUnderTransparentOverlayRequiresThePopupHit() async {
+        let item = known("Open", role: "AXMenuItem")
+        desktop.matches = [CGPoint(x: 70, y: 35)]
+        desktop.targets = [item, item]
+        desktop.windowList = [WindowStamp(id: 11, pid: 81, bounds: desktop.display(), isOwn: false, layer: 100),
+                              WindowStamp(id: 12, pid: 42, bounds: desktop.display(), isOwn: false, layer: 8),
+                              WindowStamp(id: 13, pid: 71, bounds: desktop.display(), isOwn: false)]
+        desktop.pointerWindowID = 12
+        await finish(start([["click_label Open", "key return"], ["done"]], align: true))
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: 70, y: 35), count: 1)])
+    }
+
+    func testPlainClicksCannotBypassARefusedMenuOnTheSameScreen() async {
+        desktop.windowList.insert(WindowStamp(id: 11, pid: 81, bounds: desktop.display(), isOwn: false, layer: 8), at: 0)
+        desktop.pointerWindowID = 11
+        await finish(start([["menu 70 30 click"], ["click 71 31"], ["click 69 30"], ["click 150 50"]], align: true) { n, body in
+            guard n == 2 else { return }
+            let input = body["input"] as? [[String: Any]]
+            XCTAssertTrue(input?.contains { ($0["content"] as? String)?.contains("input restrictions") == true } == true)
+        })
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testChangingGestureCannotPressThroughARefusedMenu() async {
+        desktop.windowList.insert(WindowStamp(id: 11, pid: 81, bounds: desktop.display(), isOwn: false, layer: 8), at: 0)
+        desktop.pointerWindowID = 11
+        await finish(start([["menu 70 30 click"], ["hold 71 31", "release 71 31"], ["click 69 30 double"], ["done"]], align: true))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertTrue(events.events.contains { $0.reason == .stuck })
+    }
+
+    func testRetryIsScopedToTheSameSurfaceAndClearedByOtherInput() throws {
+        var watch = ProgressWatch()
+        func visit(_ line: String, pid: Int32 = 42, window: Int = 1, color: UInt8 = 80) throws -> ProgressWatch.Visit {
+            let document = WindowStamp(id: window, pid: pid, bounds: desktop.display(), isOwn: false)
+            return try XCTUnwrap(watch.visit(Step(line: line), after: nil, pid: pid, windows: [document],
+                                              focus: nil, frame: makeFrame(id: 1, fill: color, signature: calm)))
+        }
+        let opener = try visit("menu 80 30 click")
+        watch.missed(opener)
+        XCTAssertTrue(watch.retryingMenu(try visit("click 82 31")))
+        XCTAssertTrue(watch.retryingMenu(try visit("drag 80 31 98 52")))
+        XCTAssertFalse(watch.retryingMenu(try visit("hold 112 30")))
+        XCTAssertFalse(watch.retryingMenu(try visit("click 82 60")))
+        XCTAssertFalse(watch.retryingMenu(try visit("click 82 31", window: 2)))
+        XCTAssertFalse(watch.retryingMenu(try visit("click 82 31", pid: 81)))
+        XCTAssertFalse(watch.retryingMenu(try visit("click 82 31", color: 170)))
+        watch.dispatched(.move(x: 4, y: 5), visit: nil, native: false)
+        XCTAssertFalse(watch.retryingMenu(opener))
     }
 
     func testNativePopupIsABoundaryEvenForOrdinaryClicks() async {

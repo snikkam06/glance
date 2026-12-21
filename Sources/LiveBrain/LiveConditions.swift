@@ -190,8 +190,8 @@ enum LocalRecognition {
                             // A menu can extend beyond its app's normal window. Require the menu
                             // itself to belong to the foreground app, even over another document.
                             let hit = WindowList.hit(at: point, in: windows)
-                            let owner = target.isMenuControl ? hit.front : hit.top
-                            guard owner?.pid == pid, owner?.isOwn == false,
+                            let owner = target.isMenuControl ? hit.receiver(desktop.pointerWindow(at: point)) : hit.top
+                            guard owner?.receivesPointer(for: pid, target: target, display: geometry.display) == true,
                                   ConditionalClick.matches(target, label: label, pid: pid),
                                   let element = target.element else { return .unavailable }
                             return .click(ConditionalClick(label: label, target: element, pixel: pixel, frame: frame, windows: windows))

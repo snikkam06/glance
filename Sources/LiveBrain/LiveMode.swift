@@ -226,11 +226,17 @@ struct ProgressWatch {
         fileprivate let window: Int
         fileprivate let focus: ElementRef?
         fileprivate let menu: Bool
+        fileprivate let point: CGPoint?
         let colors: Colors
 
+        fileprivate func sameSurface(as other: Visit) -> Bool {
+            window == other.window && focus == other.focus && route.pid == other.route.pid &&
+                route.geometry == other.route.geometry && !SceneClock.differs(route.screen, other.route.screen) &&
+                colors.matches(other.colors)
+        }
+
         func matches(_ other: Visit) -> Bool {
-            guard window == other.window, focus == other.focus, route.resembles(other.route),
-                  !SceneClock.differs(route.screen, other.route.screen), colors.matches(other.colors) else { return false }
+            guard route.resembles(other.route), sameSurface(as: other) else { return false }
             if case .move(let x, let y) = route.commands.first, case .move(let u, let v) = other.route.commands.first {
                 return abs(x - u) <= 12 && abs(y - v) <= 5
             }
@@ -240,6 +246,19 @@ struct ProgressWatch {
     private var visits: [Visit] = []
     private var denied: [Visit] = []
     private var navigationStalled = false
+    private var missedMenu: Visit?
+
+    /// A change of verb at the same target must not bypass the menu's
+    /// recipient check. Only a new model action can cause another attempt.
+    mutating func missed(_ visit: Visit?, native: Bool = false) {
+        if let visit, visit.menu || native { missedMenu = visit }
+    }
+
+    func retryingMenu(_ visit: Visit?) -> Bool {
+        guard let visit, let missedMenu, let point = visit.point, let previous = missedMenu.point,
+              abs(point.x - previous.x) <= 12, abs(point.y - previous.y) <= 5 else { return false }
+        return missedMenu.sameSurface(as: visit)
+    }
 
     /// Standalone shortcuts can open a menu or search panel too. Leave field
     /// editing, traversal, dismissal and confirmation out of this budget.
@@ -260,6 +279,9 @@ struct ProgressWatch {
             menu = menu || kind == .right
             commands = [step.command]
         case .move: commands = [step.command]
+        case .hold, .drag:
+            guard missedMenu != nil else { return nil }
+            commands = [step.command]
         case .key:
             if let previous, case .move = previous { commands = [previous, step.command] }
             else if Self.isShortcut(step.command) { commands = [step.command] }
@@ -267,7 +289,8 @@ struct ProgressWatch {
         default: return nil
         }
         return Visit(route: Route(commands: commands, pid: pid, geometry: frame.geometry, screen: frame.signature),
-                     window: window.id, focus: step.command.usesKeyboard ? focus : nil, menu: menu, colors: Colors(frame))
+                     window: window.id, focus: step.command.usesKeyboard ? focus : nil, menu: menu,
+                     point: step.coordinates.first.map { CGPoint(x: $0.0, y: $0.1) }, colors: Colors(frame))
     }
 
     mutating func blocks(_ visit: Visit) -> Bool {
@@ -282,6 +305,7 @@ struct ProgressWatch {
     }
 
     mutating func dispatched(_ command: LiveCommand, visit: Visit?, native: Bool) {
+        missedMenu = nil
         // Typing into a panel proves nothing about whether the app accepted
         // the text. A different screen or focus already distinguishes visits.
         switch command {

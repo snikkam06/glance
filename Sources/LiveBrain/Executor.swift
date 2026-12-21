@@ -241,6 +241,9 @@ public final class LiveGate: @unchecked Sendable {
     func frontApp() -> (pid: Int32, bundleID: String?)?
     func bundleID(pid: Int32) -> String?
     func windows() -> [WindowStamp]
+    /// AppKit's actual mouse recipient. Zero means no hit, nil means the
+    /// desktop has no separate hit tester and uses the visible front window.
+    func pointerWindow(at point: CGPoint) -> Int?
     var secureInput: Bool { get }
     /// One of Glance's own windows has the keyboard, also while another app stays active.
     var ownsKeyboard: Bool { get }
@@ -257,6 +260,7 @@ public final class LiveGate: @unchecked Sendable {
 }
 
 public extension LiveDesktop {
+    func pointerWindow(at point: CGPoint) -> Int? { nil }
     func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] { [] }
     /// A desktop without accessibility trees to wake, such as a test's, has nothing to do here.
     func wakeAccessibility(pid: Int32) -> Bool { false }
@@ -340,6 +344,7 @@ struct StepContext {
     var typedReview: TypedReview?
     var alignMenuPointer = false
     var followingMenu = false
+    var retryingMenu = false
 }
 
 @MainActor final class Executor {
@@ -438,7 +443,7 @@ struct StepContext {
         try await waitForFocus(step, turn: context.turn)
         let inspected = try inspect(step, points, turn: context.turn)
         let target = inspected.targets.first ?? LiveTarget()
-        menuTarget = !holding && target.isMenuControl
+        menuTarget = !holding && (target.isMenuControl || context.retryingMenu)
         let fronts = inspected.fronts
         if let click = context.expectedClick {
             guard !desktop.secureInput, !desktop.ownsKeyboard, desktop.frontApp()?.pid == click.target.pid,
@@ -468,9 +473,15 @@ struct StepContext {
         // Something may have opened over the target since the last accessibility query: a menu, alert or popover.
         if !points.isEmpty, !holding {
             let now = desktop.windows()
-            for (point, before) in zip(points, fronts) where WindowList.hit(at: point, in: now) != before {
-                throw Refusal(code: "window_changed", message: "something new is in front of the target; look at the new image",
-                              reason: .windowChanged)
+            let seen = step.command.isPointer ? context.windows.filter { !$0.isOwn } : nil
+            for (point, before) in zip(points, fronts) {
+                // A popup may have appeared during the Accessibility query
+                // itself, between the quick guard and the inspection snapshot.
+                if WindowList.hit(at: point, in: now) != before ||
+                    seen.map({ WindowList.hit(at: point, in: $0) != before }) == true {
+                    throw Refusal(code: "window_changed", message: "something new is in front of the target; look at the new image",
+                                  reason: .windowChanged)
+                }
             }
         }
         let started = nowMs(), latest = frames.latest, windows = step.command.usesKeyboard ? desktop.windows() : []
@@ -488,21 +499,8 @@ struct StepContext {
             if let field = typingTarget?.field { onTypingField(field, context) }
         }
         var destination = inspected.destination
-        if context.alignMenuPointer, !holding, speechRevision == nil,
-           let recipient = destination, recipient.pid == context.front {
-            let align: Bool
-            switch step.command {
-            case .move, .click(_, _, .right): align = true
-            case .click(_, _, .left): align = menuTarget || step.name == "menu" || context.followingMenu
-            default: align = false
-            }
-            if align {
-                guard front == recipient.pid, fronts.first?.front?.id == recipient.window,
-                      target.pid == nil || target.pid == front, desktop.display() == frame.geometry.display else {
-                    throw Rejection.windowChanged
-                }
-                destination?.alignCursor = true
-            }
+        if context.alignMenuPointer, !holding, speechRevision == nil, let point = points.first {
+            destination = try pointerDestination(step, context, inspected: inspected, point: point, front: front)
         }
         try await inject(step.command, points, target: target, destination: destination,
                          seen: expected(context).frame, run: context.run)
@@ -512,7 +510,7 @@ struct StepContext {
         switch step.command {
         case .click(_, _, let kind):
             if kind == .left, target.isTextInput { evidence = .focusing }
-            lastClick = Click(turn: context.turn, target: target, pid: inspected.app, focusBefore: before)
+            lastClick = Click(turn: context.turn, target: target, pid: destination?.pid ?? inspected.app, focusBefore: before)
         case .wait, .scroll, .move: break
         // Tab, Return and most shortcuts move the keyboard on purpose; the clicked field no longer says where text goes.
         case .key(let chord): if !LiveKeys.keepsFocus(chord) { lastClick = nil }
@@ -755,6 +753,50 @@ struct StepContext {
             guard let window = hit.front?.pid == app ? hit.front : hit.top, window.pid == app else { return nil }
             return PointerDestination(pid: app, window: window.id, origin: window.bounds.origin)
         }
+    }
+
+    private func pointerDestination(_ step: Step, _ context: StepContext, inspected: Inspection,
+                                    point: CGPoint, front: Int32?) throws -> PointerDestination? {
+        let direct = inspected.destination
+        let menu = menuTarget || step.name == "menu" || context.followingMenu
+        switch step.command {
+        case .move, .click(_, _, .right): break
+        case .click(_, _, .left) where menu: break
+        case .hold, .drag, .click(_, _, .double):
+            // These gestures use window-directed delivery. Never use them
+            // to press through the same target that failed a menu check.
+            if context.retryingMenu {
+                throw Self.refuse("pointer_window", "use one checked menu action at this target", .windowChanged)
+            }
+            return direct
+        default: return direct
+        }
+        guard let expected = context.front, let hit = inspected.fronts.first else {
+            if menu { throw Self.refuse("not_in_front", "no foreground app was confirmed", .windowChanged) }
+            return direct
+        }
+        // A composited window can cover the whole display while passing mouse
+        // events through. EventSink repeats this hit test before posting.
+        let recipient = hit.receiver(desktop.pointerWindow(at: point))
+        let target = inspected.targets[0]
+        // An ordinary move or right-click over a known background window
+        // keeps its independent pointer. Never fall back after a menu miss.
+        if !menu, let direct, direct.pid != expected, direct.window == recipient?.id,
+           target.pid == nil || target.pid == direct.pid { return direct }
+        guard desktop.display() == context.frame.geometry.display else { throw Rejection.displayChanged }
+        guard front == expected else {
+            throw Self.refuse("not_in_front", "the foreground app changed", .windowChanged)
+        }
+        guard let recipient, recipient.receivesPointer(for: expected, target: target, display: context.frame.geometry.display) else {
+            throw Self.refuse("pointer_window", "the mouse would not reach the expected window", .windowChanged)
+        }
+        if let pid = target.pid, pid != expected {
+            throw Self.refuse("target_changed", "the control belongs to another app", .windowChanged)
+        }
+        if LiveHardLines.isBlocked(bundleID: desktop.bundleID(pid: expected)) { throw Rejection.blockedApp }
+        var destination = PointerDestination(pid: expected, window: recipient.id, origin: recipient.bounds.origin)
+        destination.alignCursor = true
+        return destination
     }
 
     /// A normal window in front owns the click. Under a higher layer, which may be a panel or only a
@@ -1027,6 +1069,10 @@ struct StepContext {
         NSWorkspace.shared.frontmostApplication.map { ($0.processIdentifier, $0.bundleIdentifier) }
     }
     public func bundleID(pid: Int32) -> String? { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+    public func pointerWindow(at point: CGPoint) -> Int? {
+        let cocoa = PointerDestination.appKitPoint(point, primary: display())
+        return NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
+    }
     /// Every window in its real front-to-back order, so Glance's own windows block a click only where they are
     /// in front. Click-through ones, such as tooltips, never receive a click and are left out.
     public func windows() -> [WindowStamp] {

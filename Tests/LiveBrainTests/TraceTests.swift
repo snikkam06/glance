@@ -262,6 +262,23 @@ import SkySteerCore
         XCTAssertTrue(exported.contains(#""at_ms" : 100"#))
     }
 
+    func testMenuTraceSeparatesFailedWindowChecksFromSystemDelivery() throws {
+        let log = try LiveRunLog(folder: folder)
+        let step = try Step(line: "menu 50 25 hover"), frame = makeFrame(id: 1)
+        log.command(step, .refused(code: "pointer_window", message: "private", reason: .windowChanged, changed: nil),
+                    on: frame, current: frame, position: 0, readyAt: 2, action: 1, state: .refused, utterance: 1)
+        log.command(step, .executed(startedAt: 4, finishedAt: 5, changed: nil),
+                    on: frame, current: frame, position: 0, readyAt: 3, action: 2, state: .sent, utterance: 1,
+                    posted: (first: 4, count: 1), systemPointer: true)
+        let text = try String(contentsOfFile: log.path, encoding: .utf8)
+        let rows = try text.split(separator: "\n").compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        XCTAssertEqual(rows.compactMap { $0["reason"] as? String }, ["pointer_window"])
+        XCTAssertNil(rows.first?["system_pointer"])
+        XCTAssertEqual(rows.last?["system_pointer"] as? Bool, true)
+        XCTAssertFalse(text.contains("private"))
+        XCTAssertFalse(text.contains("50 25"))
+    }
+
     func testTheLogItselfRefusesAnythingElse() throws {
         let log = try LiveRunLog(folder: folder)
         log.write("my secret event")

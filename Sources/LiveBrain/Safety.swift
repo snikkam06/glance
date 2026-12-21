@@ -57,7 +57,7 @@ public struct LiveTarget: Equatable, Sendable {
     }
 }
 
-/// The topmost normal (layer 0) window under a point.
+/// One window in the front-to-back display snapshot.
 public struct WindowStamp: Equatable, Sendable {
     public let id: Int
     public let pid: Int32
@@ -65,9 +65,22 @@ public struct WindowStamp: Equatable, Sendable {
     public let isOwn: Bool
     /// 0 for normal windows; menus, panels, alerts and overlays sit higher.
     public let layer: Int
+    fileprivate(set) var isSystemMenuBar = false
 
     public init(id: Int, pid: Int32, bounds: CGRect, isOwn: Bool, layer: Int = 0) {
         (self.id, self.pid, self.bounds, self.isOwn, self.layer) = (id, pid, bounds, isOwn, layer)
+    }
+
+    /// WindowServer draws the menu bar on behalf of the active app. Require
+    /// the app's own item and menu bar in the Accessibility ancestry. A
+    /// floating window at the same level or a status item is insufficient.
+    func receivesPointer(for app: Int32, target: LiveTarget, display: CGRect) -> Bool {
+        guard !isOwn else { return false }
+        if pid == app { return true }
+        return isSystemMenuBar && bounds.origin == display.origin && bounds.width == display.width
+            && target.pid == app && target.isPassword == false
+            && target.element?.pid == app && target.element?.role == "AXMenuBarItem"
+            && target.lineage.contains { $0.pid == app && $0.role == "AXMenuBar" }
     }
 }
 
@@ -85,7 +98,8 @@ public enum WindowList {
     }
 
     static func parse(_ list: [[String: Any]], ownPID: Int32, allLayers: Bool = false) -> [WindowStamp] {
-        list.compactMap { info in
+        let menuLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+        return list.compactMap { info in
             let layer = info[kCGWindowLayer as String] as? Int ?? 0
             guard allLayers || layer == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
@@ -93,7 +107,9 @@ public enum WindowList {
                   let pid = info[kCGWindowOwnerPID as String] as? Int32,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary) else { return nil }
-            return WindowStamp(id: id, pid: pid, bounds: bounds, isOwn: pid == ownPID, layer: layer)
+            var window = WindowStamp(id: id, pid: pid, bounds: bounds, isOwn: pid == ownPID, layer: layer)
+            window.isSystemMenuBar = layer == menuLevel && info[kCGWindowOwnerName as String] as? String == "Window Server"
+            return window
         }
     }
 
@@ -112,11 +128,28 @@ public enum WindowList {
         windows.first { $0.bounds.contains(point) }
     }
 
-    /// What is at a point: the frontmost window of any kind, and the normal window, which an overlay may cover.
-    struct Hit: Equatable { let front: WindowStamp?, top: WindowStamp? }
+    /// Keep every layer down to the first normal window. A persistent,
+    /// mouse-transparent overlay must not hide a popup opening or closing.
+    struct Hit: Equatable {
+        let stack: [WindowStamp]
+        var front: WindowStamp? { stack.first }
+        var top: WindowStamp? { stack.last.flatMap { $0.layer == 0 || $0.isOwn ? $0 : nil } }
+
+        /// A platform hit may skip click-through surfaces, but it must identify
+        /// an exact window in the checked stack. Zero means no window was hit.
+        func receiver(_ number: Int?) -> WindowStamp? {
+            guard let number else { return front }
+            return number > 0 ? stack.first { $0.id == number } : nil
+        }
+    }
 
     static func hit(at point: CGPoint, in windows: [WindowStamp]) -> Hit {
-        Hit(front: front(at: point, in: windows), top: top(at: point, in: windows))
+        var stack: [WindowStamp] = []
+        for window in windows where window.bounds.contains(point) {
+            stack.append(window)
+            if window.layer == 0 || window.isOwn { break }
+        }
+        return Hit(stack: stack)
     }
 }
 

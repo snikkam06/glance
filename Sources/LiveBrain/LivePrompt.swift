@@ -57,10 +57,11 @@ public enum LivePrompt {
         \(behavior)
         \(resume)Reply only with commands, one per line, no other text. Each line runs as soon as it is complete. At most 6 lines, \
         then you receive a new image; stop earlier when the next command depends on seeing the result.
-        Prefer open_app and known shortcuts. For menus, including custom ones, use menu x y click on the opener or menu x y right for a context menu. \
+        Respect the user's input restrictions during every attempt. For pointer-only tasks, use only pointer actions to navigate. \
+        Prefer open_app and known shortcuts when permitted. For menus, including custom ones, use menu x y click on the opener or menu x y right for a context menu. \
         Use menu x y hover on a visible submenu parent. End the reply at each level. Check the new image for the expanded list, \
         then use menu x y click on the exact visible result. For a menu shortcut at the pointer, use move then key and end the reply. \
-        If the menu does not respond, switch to keyboard navigation or command search. \
+        If a menu step fails, check the latest image. Keep using menu for menu targets. Use keyboard navigation or search only if permitted. \
         After typing a search or moving a selection, end the reply. Verify the full text and highlighted result on the new image \
         before Return. Correct incomplete input first. \(transition) The app automatically watches \
         for screen changes after input. Omit routine waits and only wait while a necessary result is visibly pending.

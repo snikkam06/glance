@@ -55,7 +55,11 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     }
     var capsule: LiveCapsule?
 
-    func target(at point: CGPoint) -> LiveTarget { targets.isEmpty ? plain : targets.removeFirst() }
+    var onTarget: (() -> Void)?
+    func target(at point: CGPoint) -> LiveTarget {
+        onTarget?()
+        return targets.isEmpty ? plain : targets.removeFirst()
+    }
     /// Called on every focus query, so a test can move the keyboard at a chosen moment.
     var onFocus: (() -> Void)?
     func focus() -> LiveTarget { onFocus?(); return focused }
@@ -70,6 +74,8 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     func frontApp() -> (pid: Int32, bundleID: String?)? { front }
     func bundleID(pid: Int32) -> String? { bundles[pid] }
     func windows() -> [WindowStamp] { windowList }
+    var pointerWindowID: Int?
+    func pointerWindow(at point: CGPoint) -> Int? { pointerWindowID }
     var ownsKeyboard = false
     /// What each field holds, for checking typed text.
     var texts: [ElementRef: String] = [:]
