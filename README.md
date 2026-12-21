@@ -1,57 +1,96 @@
-# Glance
+<p align="center">
+  <img src="docs/assets/glance.png" width="100%" alt="Glance — Control your Mac with your voice. Open source for macOS.">
+</p>
 
-Control your Mac by voice or text. Glance transcribes speech on your Mac and can use your signed-in ChatGPT subscription. During Execute, selected screenshots and text go to your chosen model.
+<p align="center">
+  <strong><a href="https://github.com/snikkam06/glance/releases/download/v0.1.6/Glance-0.1.6-arm64.zip">Download Glance for Mac ↓</a></strong> &nbsp; · &nbsp;
+  <a href="#your-first-task">Quick start</a> &nbsp; · &nbsp;
+  <a href="https://github.com/snikkam06/glance/releases/tag/v0.1.6">Release notes</a> &nbsp; · &nbsp;
+  <a href="#build-from-source">Build from source</a>
+</p>
+<p align="center">
+  <sub>Apple silicon &nbsp; · &nbsp; macOS 14+ &nbsp; · &nbsp; Apple notarized &nbsp; · &nbsp; <a href="LICENSE">MIT license</a></sub>
+</p>
 
-Glance is an independent fork of [Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor). [Upstream benchmarks](docs/arena.md) cover the original app.
+**Glance is an open-source Mac assistant that can see your screen, click, type, and follow spoken corrections.** It lives in your menu bar and works across apps without plug-ins. Connect a supported ChatGPT subscription to get started without a separate API key.
 
-[Download Glance for Apple silicon](https://github.com/snikkam06/glance/releases/tag/v0.1.6) or [build from source](#build-from-source). The v0.1.6 download is signed with Developer ID and notarized by Apple. The notarization ticket is stapled to the app.
+Your voice stays on your Mac. Glance sends selected screenshots and text to your chosen model during a task.
 
-### Talk to Visi
+## Try saying this
 
-After **Start Now**, click the floating face to turn hands-free listening on or off. Hover to type, stop a task or end the session. Right-click to pin the controls or preview expressions and gestures. You can also right-click the face in Settings before starting a session. The [Visi](https://github.com/joshkim456/visi) WebGL renderer runs locally in WebKit and responds to on-device voice levels and task progress. [Renderer build instructions](Support/Visi/README.md).
+> “Open Notes and make a packing list for a weekend in Yosemite.”
 
-### The agent pointer
+Glance can open Notes while you’re still speaking. Once you finish, it uses the screen to work out where to type. Change your mind? Follow up while the task is still fresh.
 
-The blue pointer appears beside Visi when a task begins and stays there during keyboard-only work. When the agent sends mouse input, the blue pointer moves to the target. A ripple indicates that the click was sent. The app may still ignore it. The pointer ignores your clicks and is excluded from the model’s screen images. Press **Esc** to pause. macOS **Reduce Motion** skips travel and animated effects.
+> “Actually, make it a winter trip and split the list into clothing and gear.”
 
-Glance sends mouse events to the checked window without repositioning your pointer. Keyboard focus, app activation and the desktop are still shared. An inactive window or an app that reads the physical mouse position may ignore these events. If the window cannot be identified or macOS lacks the required window routing support, the action fails without taking over your pointer.
+Glance keeps the recent request, screen context, and actions in mind so you can skip repeating the setup. A correction can redirect pending work. It can’t undo a click or keystroke already sent.
 
-### Live Mode
+| When you’re… | Try saying… |
+| --- | --- |
+| Reading a long article | “Scroll through this page and summarize the author’s three main points.” |
+| Comparing options | “Which of these plans includes offline access? Show me where it says that.” |
+| Editing a draft | “Make the selected paragraph shorter and keep the dates.” |
+| Working across apps | “Copy the headings from this page into a new TextEdit document.” |
 
-[Live Mode](docs/live-mode.md) is on by default when using a ChatGPT subscription. While Execute is active, the app watches for screen changes locally and sends selected images and text to the model. Audio stays on the Mac. A short sequence can continue locally when the requested control appears. Open **Live Performance** in Settings to see timings and connection status. End Execute before changing modes.
+## Meet Visi
 
-### Act while speaking
+<img src="docs/assets/meet-visi.png" width="100%" alt="Four expressions rendered by Visi, from listening and thinking to working and delighted.">
 
-In this fork, **Act while speaking** is on by default in Settings for ChatGPT and API key sessions. Start Now still enables real control. Both the talk key and hands-free mode use Apple on-device speech recognition. Audio stays in memory on the Mac.
+Visi is the floating face that reacts to your voice and follows the task. Click to toggle hands-free listening, hover for controls, or right-click to preview expressions and pin the controls.
 
-Try “Open Safari and go to YouTube and play my latest playlist.” A stable “Open Safari” can launch the browser before you finish speaking. A recognized website can open there while you continue. Short commands such as “Open Notes,” “new tab,” “go back,” “go forward,” and “scroll down” can finish without a model request. The local shortcuts support a limited set of English phrases, applications and fixed HTTPS destinations. Browser shortcuts require a recognized browser in front. Scrolling targets the center of the main display in the active app.
+**Watch the blue pointer.** It moves to Glance’s target while your mouse pointer stays where you left it. A ripple means Glance sent a click. The target app can still ignore it. You share keyboard focus and the active window, so pause before taking over.
 
-Longer requests can send up to two preliminary screen and text requests per utterance over the model connection. These consume plan or API usage. Their replies can help locate controls on the same screen. They cannot issue input. The final instruction goes to the usual executor with the latest screen and any steps already dispatched. As before, it can click, type, send, purchase or delete without asking again. Use **Esc** to stop. A correction such as “Open Safari, actually Chrome” can switch apps. Actions already sent, including a website visit, cannot be taken back. Turn off **Act while speaking** to wait for final transcripts.
+| Control | What it does |
+| --- | --- |
+| Hold <kbd>Right ⌘</kbd> | Speak one instruction. Release to finish. |
+| Double-tap <kbd>Right ⌘</kbd> | Toggle hands-free listening. |
+| Hover over Visi → **Keyboard** | Type a request or correction. |
+| <kbd>Esc</kbd> | Pause the current task. Choose **Continue** to resume. |
+| **Stop** | Cancel the task and clear its context. |
+| **End Session** | End Execute and stop screen capture. |
 
-Run the signed app executable with `--check-local-voice` to time recognition of a fixed synthesized sentence. It requires existing Speech Recognition permission and uses no microphone, screen, input events or model requests. A timing of -1 means the phrase or final result was not observed.
+## Your first task
 
-### Speed and updates
+1. **Install.** [Download the ZIP](https://github.com/snikkam06/glance/releases/download/v0.1.6/Glance-0.1.6-arm64.zip), unzip it, and drag **Glance.app** to Applications. Version 0.1.6 is Developer ID signed and includes Apple’s notarization ticket.
+2. **Allow access.** Open Glance and grant Screen Recording and Accessibility. For voice, allow Microphone and Speech Recognition when prompted. You can also type.
+3. **Connect.** Choose **Continue with ChatGPT**, grant plan access, pick a model, and choose **Check Model**. Requests and previews count toward your plan usage.
+4. **Try it in TextEdit.** Hide private windows and open a blank document. Choose **Start Now**, bring the document to the front, then hold <kbd>Right ⌘</kbd> and say “Type hello from Glance.” Release the key.
 
-Choose Standard, Fast or Ultrafast under Connect a Model. Settings reports the last completed response's actual service tier. Orange indicates a mismatch or an unreported tier. Availability depends on the model and your plan. Changing speed ends an active session and requires a new model check. Higher tiers can use more of your allowance.
+> [!WARNING]
+> **Start Now gives Glance real control of your Mac.** It can send messages, delete files, make purchases, or run terminal commands without asking before each step. Stay nearby and press **Esc** to pause. Glance blocks known password managers and recognized password fields, but some apps don’t expose sensitive fields to macOS.
 
-For consistent local signing, run `git config --local voicecursor.signingIdentity "<Developer ID Application identity hash>"` once in your checkout. Use `Scripts/package.sh` for subsequent builds. A pinned identity that is unavailable stops the build.
+[Setup and troubleshooting](docs/setup.md) · [Privacy, cost and safety](docs/privacy-and-safety.md) · [Security policy](SECURITY.md)
 
-## What it can do
+## How it works
 
-Glance is an open-source macOS menu-bar app written in Swift. It uses the screen, mouse and keyboard, so your apps need no plug-ins.
+**Live Mode** watches your main display locally at up to 30 frames per second during Execute. Glance can wait for a button or field to appear before continuing. Only selected images and text go to the model. There’s no continuous video upload. [Inside Live Mode →](docs/live-mode.md)
 
-- **Talk or type.** Hold **Right Command** to speak or press it twice for hands-free. Use English, Chinese, Spanish or a mix.
-- **Read and answer.** Ask it to summarize a page. It scrolls, takes notes and shows the answer on screen.
-- **Change course.** Speak or type a correction while it works. Press **Esc** to take over immediately.
+**Act while speaking** lets familiar navigation commands like “Open Safari” or “Go back” start early. Longer requests can send up to two read-only previews as you speak. Switch this off in Settings if you prefer Glance to wait until you finish.
 
-## Get started
+**On-device speech** uses Apple Speech for both push-to-talk and hands-free listening. If on-device recognition is unavailable, use typing. Optional local session recordings can contain screenshots and task content and are off by default.
 
-1. Unzip the download, move Glance.app to Applications and open it, or [build from source](#build-from-source).
-2. Allow **Screen Recording** and **Accessibility**.
-3. Choose **Continue with ChatGPT**, grant plan access, select an available model and choose **Check Model**.
-4. Choose **Start Now** and bring a blank TextEdit document to the front. Hold **Right Command**, say “Type hello in the document” and let go. If macOS asks for microphone access, allow it and try again. You can also use the keyboard button to type the instruction.
+<details>
+<summary><strong>Model options, speed and diagnostics</strong></summary>
 
-### Build from source
+Glance supports a signed-in ChatGPT subscription, an explicitly selected separately billed OpenAI API key, or a [local model for typed tasks](docs/setup.md#use-a-local-model).
+
+Choose Standard, Fast or Ultrafast under **Connect a Model**. Settings shows the service tier actually returned. Orange means a mismatch or an unreported tier. Availability and usage depend on your model and plan. Changing speed ends the session and requires a new model check.
+
+Open **Live Performance** to inspect timing and connection status. To time recognition with a synthesized sentence, run the signed app executable with `--check-local-voice`. This needs existing Speech Recognition permission and uses no microphone, screen, input events or model requests. A timing of -1 means the phrase or final result wasn’t observed.
+
+</details>
+
+<details>
+<summary><strong>Pointer compatibility and accessibility</strong></summary>
+
+Glance routes mouse events to the checked window. Inactive windows and apps that read the physical mouse position may ignore them. If Glance can’t identify the window or macOS lacks routing support, the action fails without moving your pointer. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
+
+</details>
+
+## Build from source
+
+You’ll need macOS 14 or later and Swift 5.10 or newer. The trial script builds, signs, and opens the menu-bar app. Quit any running copy first.
 
 ```sh
 git clone https://github.com/snikkam06/glance.git
@@ -59,12 +98,10 @@ cd glance
 Scripts/try.sh
 ```
 
-You need macOS 14+ and Swift 5.10+ (available with Xcode Command Line Tools). The script builds, signs and opens the app.
+For consistent local signing, set `git config --local voicecursor.signingIdentity "<Developer ID Application identity hash>"` before building. A pinned identity that’s unavailable stops the build.
 
-## Safety and privacy
+[Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Report a bug](https://github.com/snikkam06/glance/issues/new/choose)
 
-Glance controls your Mac without asking before each step. Stay nearby and press **Esc** to pause immediately. It blocks password managers and recognized password fields. It can run terminal commands as you.
+## Credits
 
-Screenshots and instructions go to your model. Voice recognition runs locally. Logs stay on your Mac. [Privacy, cost and safety](docs/privacy-and-safety.md) · [Security policy](SECURITY.md)
-
-[Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+Glance is an independent fork of [Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor). The [upstream benchmarks](docs/arena.md) describe the original app. The animated companion uses [Visi](https://github.com/joshkim456/visi), rendered locally in WebKit. [Renderer build instructions](Support/Visi/README.md) · [Visi license](Support/Assets/Visi-LICENSE.txt)
