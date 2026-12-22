@@ -178,7 +178,11 @@ enum TraceText {
             return task.previewCount > 0 && !unconfirmed ? "Previewed \(task.previewCount) step\(task.previewCount == 1 ? "" : "s"), no real input"
                 : task.isOlderLog || unconfirmed ? "No real input recorded" : "No real input"
         }
-        var parts = ["First input after \(seconds(first))", "\(task.actionMs.count) action\(task.actionMs.count == 1 ? "" : "s")"]
+        let timing: String
+        if first < 0 { timing = "First input \(first > -5 ? "under 0.01 s" : seconds(-first)) before final transcript" }
+        else if first < 5 { timing = "First input in under 0.01 s" }
+        else { timing = "First input after \(seconds(first))" }
+        var parts = [timing, "\(task.actionMs.count) action\(task.actionMs.count == 1 ? "" : "s")"]
         if let gap = task.medianGapMs { parts.append("\(seconds(gap)) apart") }
         return parts.joined(separator: " · ")
     }

@@ -393,6 +393,10 @@ private struct PerformanceSummary: View {
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 VStack(spacing: 7) {
                     metric("Command connection", metrics.status)
+                    metric("First action", metrics.firstAction.map {
+                        if $0 < 0 { return "\(-$0) ms before final" }
+                        return $0 == 0 ? "<1 ms" : "\($0) ms"
+                    } ?? "—")
                     metric("First output · latest turn", metrics.firstOutput.map { "\($0) ms" } ?? "—")
                     metric("Task time", (metrics.started.map { Int(nowMs() - $0) } ?? metrics.duration)
                         .map { String(format: "%.1f s", Double($0) / 1000) } ?? "—")
@@ -405,7 +409,7 @@ private struct PerformanceSummary: View {
                 }
                 .padding(.top, 6)
             }
-            Text("Estimates count one turn per local navigation sequence or confirmed condition followed by input.")
+            Text("First action measures time from Send or the final transcript until input goes out. Estimates count one turn per local navigation sequence or confirmed condition followed by input.")
                 .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
         } label: {
             Text("Live Performance").font(Theme.label)

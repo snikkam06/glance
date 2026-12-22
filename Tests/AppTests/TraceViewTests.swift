@@ -66,6 +66,17 @@ import XCTest
         }
     }
 
+    func testEarlyNavigationIsShownBeforeTheFinalTranscript() throws {
+        let log = try LiveRunLog(folder: folder)
+        log.write("task_started", at: 1000, ["task": 1, "sent_ms": 1000, "wall_ms": 1_810_000_000_000, "dry_run": false])
+        log.write("words_used", at: 1001, ["task": 1, "sent_ms": 1000, "typed": false])
+        log.write("command_executed", at: 750, ["task": 1, "name": "open_site", "posted_ms": 750, "dry_run": false])
+        log.write("task_ended", at: 1005, ["task": 1, "outcome": "finished"])
+        let early = try XCTUnwrap(TraceHistory.load(folder: folder).first)
+        XCTAssertEqual(TraceText.actions(early), "First input 0.25 s before final transcript · 1 action")
+        XCTAssertEqual(TraceText.timeline(early).first?.ms, -250)
+    }
+
     /// Draws the view the way its window would, at the narrowest and the usual width.
     func testLayoutFitsItsWindow() async throws {
         let history = TraceModel(folder: folder)
