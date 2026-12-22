@@ -6,6 +6,7 @@ import SwiftUI
 @main
 enum SkySteerMain {
     @MainActor static func main() {
+        AppDisplay.runOwnerIfRequested()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         if !Set(CommandLine.arguments).isDisjoint(with: ["--check-plan-socket", "--check-plan-steering", "--benchmark-plan", "--benchmark-prompts", "--benchmark-challenges"]) {
@@ -83,6 +84,17 @@ enum SkySteerMain {
         return false
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard IndependentWorkspace.needsRestoration || (model.selectedApplication != nil && model.starting)
+        else { return .terminateNow }
+        model.endSession()
+        Task { @MainActor in
+            await IndependentWorkspace.finishRestoring()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         model.endSession()
     }
@@ -158,7 +170,6 @@ enum SkySteerMain {
     }
 
     @objc private func quit() {
-        model.endSession()
         NSApp.terminate(nil)
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Providers
@@ -5,6 +6,8 @@ import SkySteerCore
 @testable import SkySteerApp
 
 @MainActor final class FakeLiveRun: LiveRun {
+    var previewBytes: Data?
+    func preview(for app: NSRunningApplication) -> Data? { previewBytes }
     var submits: [String] = []
     var stops = 0
     var voiceStarts = 0
@@ -39,6 +42,7 @@ extension [Permission: Bool] {
 }
 
 @MainActor final class FakeBackend: Backend {
+    var applications: [NSRunningApplication] = []
     var environment: [String: String]
     var grants: [Permission: Bool]
     var talkKey = TalkKey.standard
@@ -53,6 +57,7 @@ extension [Permission: Bool] {
     var visionError: Error?
     var liveError: Error?
     var holdLive = false
+    private(set) var startWasCancelled = false
     var holdPermission: Permission?
     var holdVision = false
     /// What macOS says is refused without being asked.
@@ -143,6 +148,7 @@ extension [Permission: Bool] {
         liveRequests.append(request)
         self.callbacks.append(callbacks)
         if holdLive { await withCheckedContinuation { pending = $0 } }
+        startWasCancelled = Task.isCancelled
         if let liveError { throw liveError }
         if let makeRun { return makeRun() }
         let run = FakeLiveRun()

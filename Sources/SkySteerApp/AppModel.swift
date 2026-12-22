@@ -54,6 +54,8 @@ import SkySteerCore
     /// The latest press of Talk, on or off. Whatever an older one still delivers is dropped.
     private var talkRequest = 0
     private var live: LiveRun?
+    private var opening: Task<LiveRun, Error>?
+    private var applicationObserver: AnyCancellable?
     private var handsFreeVoice: VoiceActivity = .idle
     private var heldVoice: VoiceActivity = .idle
     /// The permission the last try to start Execute stopped at.
@@ -61,6 +63,36 @@ import SkySteerCore
     /// Asked for since launch and still off. macOS shows its question only once.
     @Published private var refused: Set<Permission> = []
     private let backend: Backend
+    /// Keep the exact running instance for this launch. A missing app must
+    /// never turn an app-only Start Now into full desktop access.
+    @Published private(set) var selectedApplication: NSRunningApplication?
+    var applications: [NSRunningApplication] { backend.applications }
+    var appPreview: Data? {
+        guard let selectedApplication else { return nil }
+        return live?.preview(for: selectedApplication)
+    }
+
+    func selectApplication(_ app: NSRunningApplication?) {
+        guard !starting, !hasLive, selectedApplication != app else { return }
+        attempt += 1
+        selectedApplication = app
+        applicationObserver = nil
+        guard app != nil else { return }
+        let workspace = NSWorkspace.shared.notificationCenter
+        applicationObserver = workspace.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+            .merge(with: workspace.publisher(for: NSWorkspace.didHideApplicationNotification))
+            .compactMap { $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] app in self?.applicationUnavailable(app) }
+    }
+
+    func applicationUnavailable(_ app: NSRunningApplication) {
+        guard selectedApplication == app, mode == .live else { return }
+        endSession()
+        let message = "The selected app closed or was hidden. Show its window and choose it again."
+        hud.fail(message)
+        notice = message
+    }
     /// The status capsule, so a session's model can ask it to move out of the way.
     weak var capsule: LiveCapsule?
 
@@ -336,6 +368,10 @@ import SkySteerCore
             return false
         }
         guard visionPassed() else { return false }
+        if let app = selectedApplication, !applications.contains(app) {
+            notice = "The selected app is unavailable. Show its window and choose it again."
+            return false
+        }
         // One question per press: macOS shows each in its own window, and two at once hide each other.
         for permission in Permission.required {
             let granted = await check(permission, request: false)
@@ -369,19 +405,34 @@ import SkySteerCore
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.receiveAudioLevel(level, generation: current) } }
             })
         do {
-            let run = try await backend.makeLive(LiveRequest(config: config, recording: recording, talkKey: talkKeySetting, capsule: capsule), callbacks: callbacks)
+            let session = LiveRequest(config: config, recording: recording, talkKey: talkKeySetting,
+                                      capsule: capsule, application: selectedApplication)
+            let start = Task { [backend] in
+                try Task.checkCancellation()
+                return try await backend.makeLive(session, callbacks: callbacks)
+            }
+            opening = start
+            let run = try await start.value
             guard current == generation else {
                 await run.shutdown()
                 return false
             }
+            opening = nil
             live = run
             starting = false
             return true
         } catch {
             guard current == generation else { return false }
+            opening = nil
             starting = false
             mode = .idle
-            notice = "Could not start: \(Self.describe(error))."
+            if let problem = error as? WorkspaceError {
+                notice = problem.message
+            } else if selectedApplication != nil, error as? Rejection == .unknownTarget {
+                notice = "Show a window of the selected app and choose it again."
+            } else {
+                notice = "Could not start: \(Self.describe(error))."
+            }
             return false
         }
     }
@@ -396,10 +447,12 @@ import SkySteerCore
     private func beginGeneration(_ next: Mode) -> Int {
         generation += 1
         attempt += 1
+        opening?.cancel()
+        opening = nil
         closeTalk()
         if let old = live {
             live = nil
-            old.stop()
+            old.sessionWillEnd()
             Task { await old.shutdown() }
         }
         hud = HUDState()

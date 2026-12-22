@@ -39,7 +39,7 @@ enum Permission: String, CaseIterable, Identifiable {
 
     var purpose: String {
         switch self {
-        case .screen: return "Sees your main display. Allow it first: macOS may reopen Glance."
+        case .screen: return "Sees your chosen app or main display. macOS may reopen Glance."
         case .accessibility: return "Clicks, types, checks targets, and notices Esc and the talk key."
         case .microphone: return "Optional. Recognizes speech on this Mac. Allow both prompts."
         }
@@ -48,6 +48,8 @@ enum Permission: String, CaseIterable, Identifiable {
 
 /// One live connection: capture, session and the takeover monitor.
 @MainActor protocol LiveRun: AnyObject {
+    /// The existing app-only stream, available for an optional local preview.
+    func preview(for app: NSRunningApplication) -> Data?
     /// Makes sure the connection for tasks is there or on its way. Sends nothing.
     func openConnection()
     /// `sentAt` is when the user pressed Send, before the keyboard went back to their app.
@@ -61,18 +63,27 @@ enum Permission: String, CaseIterable, Identifiable {
     func startVoice(apiKey: String, onStatus: @escaping @Sendable (VoiceStatus) -> Void) async throws
     /// Takes effect before it returns, so a later start is never closed by an earlier stop.
     func stopVoice()
+    /// Revoke input and return any windows before app termination can race shutdown.
+    func sessionWillEnd()
     /// Stops the task and releases capture, input monitoring, audio and network.
     func shutdown() async
+}
+
+extension LiveRun {
+    func preview(for app: NSRunningApplication) -> Data? { nil }
+    func sessionWillEnd() { stop() }
 }
 
 struct LiveRequest {
     let config: ProviderConfig
     let recording: RecordingSwitch
     let talkKey: TalkKeySetting
+    let application: NSRunningApplication?
     weak var capsule: LiveCapsule?
 
     init(config: ProviderConfig, recording: RecordingSwitch = RecordingSwitch(), talkKey: TalkKeySetting = TalkKeySetting(),
-         capsule: LiveCapsule? = nil) {
+         capsule: LiveCapsule? = nil, application: NSRunningApplication? = nil) {
+        self.application = application
         (self.config, self.recording, self.talkKey, self.capsule) = (config, recording, talkKey, capsule)
     }
 }
@@ -94,6 +105,7 @@ struct LiveCallbacks {
 /// Everything the app touches outside its own windows. Tests swap in a fake.
 @MainActor protocol Backend: AnyObject {
     var environment: [String: String] { get }
+    var applications: [NSRunningApplication] { get }
     /// Kept between launches.
     var talkKey: TalkKey { get set }
     /// Whether sessions are recorded for review. Kept between launches, off until the user turns it on.
@@ -131,6 +143,13 @@ enum WarmUp {
 
 @MainActor final class SystemBackend: Backend {
     let environment: [String: String]
+
+    var applications: [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier > 0 && $0.processIdentifier != getpid() &&
+                !$0.isTerminated && !$0.isHidden && $0.localizedName != nil && !LiveHardLines.isBlocked(bundleID: $0.bundleIdentifier)
+        }.sorted { ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending }
+    }
 
     init() {
         let name = ProviderDraft.environmentName
@@ -231,6 +250,6 @@ enum WarmUp {
 
     func makeLive(_ request: LiveRequest, callbacks: LiveCallbacks) async throws -> LiveRun {
         try await LiveBrainRun.make(config: request.config, recording: request.recording, talkKey: request.talkKey,
-                                    capsule: request.capsule, callbacks: callbacks)
+                                    capsule: request.capsule, application: request.application, callbacks: callbacks)
     }
 }

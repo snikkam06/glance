@@ -117,6 +117,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
     private let brain: LiveBrain
     private let bridge: LiveBridge
     private let screen: LiveScreen
+    private var workspace: IndependentWorkspace?
     private let takeover: Takeover?
     private let makeVoice: MakeVoice
     private let supportsVoice: Bool
@@ -137,22 +138,45 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
 
     static func make(config: ProviderConfig, recording: RecordingSwitch = RecordingSwitch(),
                      talkKey: TalkKeySetting = TalkKeySetting(), capsule: LiveCapsule? = nil,
+                     application: NSRunningApplication? = nil,
                      callbacks: LiveCallbacks) async throws -> LiveBrainRun {
         let key = config.apiKey ?? ""
         if config.provider.requiresKey, key.isEmpty { throw Rejection.unavailable }
+        // Do not start a new capture while the previous session is still
+        // moving windows, even when switching back to the full desktop.
+        if IndependentWorkspace.needsRestoration {
+            await IndependentWorkspace.finishRestoring()
+            try Task.checkCancellation()
+            guard !IndependentWorkspace.needsRestoration else { throw WorkspaceError.busy }
+        }
         let gate = LiveGate()
         let screen = Self.screen(closing: gate, onFailure: callbacks.onCaptureStopped)
         var options = LiveOptions(config: config)
-        options.alignMenuPointer = UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true
+        options.alignMenuPointer = application == nil &&
+            (UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true)
         options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
             UserDefaults.standard.bool(forKey: "adaptiveReasoning")
         options.liveMode = config.provider == .openAI && key == PlanAccess.reference &&
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
-        do { try await screen.start(observe: options.liveMode) } catch {
+        let workspace: IndependentWorkspace?
+        if let application { workspace = try await IndependentWorkspace.open(application: application) }
+        else { workspace = nil }
+        let displayID = workspace?.displayID
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await screen.start(observe: options.liveMode, application: application, displayID: displayID)
+                try Task.checkCancellation()
+            } onCancel: {
+                gate.close()
+                Task { @MainActor in workspace?.restore() }
+            }
+        } catch {
+            workspace?.restore()
             await screen.stop()
             throw error
         }
-        let sink = EventSink(), log = try? LiveRunLog()
+        let sink = EventSink(application: application, displayID: displayID), log = try? LiveRunLog()
         let recorder = SessionRecorder(toggle: recording, trace: log?.path, build: BuildInfo.revision, model: config.model)
         let connect: (@Sendable () throws -> any ResponsesChannel)?
         if config.provider.usesWebSocket {
@@ -160,7 +184,8 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         } else {
             connect = nil
         }
-        let brain = LiveBrain(options: options, key: key, frames: screen, desktop: SystemDesktop(capsule: capsule),
+        let desktop = SystemDesktop(capsule: capsule, application: application, displayID: displayID)
+        let brain = LiveBrain(options: options, key: key, frames: screen, desktop: desktop,
                               sink: sink, gate: gate, log: log, onEvent: callbacks.onEvent,
                               connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil)
         let box = WeakBrain(brain)
@@ -172,6 +197,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         // No real input until the takeover monitor is listening and has seen the user.
         let takeover = Takeover()
         do { try takeover.start(target: bridge, sink: sink, talkKey: talkKey) } catch {
+            workspace?.restore()
             await screen.stop()
             throw error
         }
@@ -184,6 +210,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
                                supportsVoice: config.provider.supportsVoice) { target, key, status in
             VoiceInput(target: target, apiKey: key, options: SpeechHints.options(), onStatus: status, onLevel: onLevel)
         }
+        run.workspace = workspace
         if config.provider.supportsVoice {
             run.listenToTalkKey(apiKey: key, log: log, mayListen: { Permissions.mayUseMicrophone }, notify: callbacks.onTalkKey)
         } else {
@@ -327,11 +354,29 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         }
     }
 
+    func preview(for app: NSRunningApplication) -> Data? {
+        guard !closed, !app.isTerminated, !app.isHidden, let workspace,
+              let frame = screen.latest, frame.geometry.applicationPID == app.processIdentifier,
+              frame.geometry.display == workspace.bounds else { return nil }
+        return frame.jpeg
+    }
+
+    func sessionWillEnd() {
+        stop()
+        if let workspace {
+            brain.gate.close()
+            workspace.restore()
+            self.workspace = nil
+        }
+    }
+
     func shutdown() async {
         guard !closed else { return }
         closed = true
         brain.shutdown()
         takeover?.stop()
+        workspace?.restore()
+        workspace = nil
         closeVoice()
         bridge.setTalk(nil)
         await hold?.close()

@@ -74,6 +74,9 @@ struct ConnectView: View {
     }
 
     private var setupStatus: String {
+        if model.hasLive, let app = model.selectedApplication {
+            return "Working in \(app.localizedName ?? "the selected app"). Press Esc to pause."
+        }
         if model.hasLive { return "Execute is on. Press Esc to pause." }
         if model.starting { return "Starting Execute…" }
         if !model.hasRequiredAccess { return "Choose what the app can access." }
@@ -332,6 +335,11 @@ struct ConnectView: View {
     /// What the user agrees to stands right above the button that starts it, in every state of setup.
     private var footer: some View {
         VStack(alignment: .leading, spacing: Theme.large) {
+            if let app = model.selectedApplication, !model.hasLive, model.vision == .passed {
+                Label("Move \(app.localizedName ?? "the selected app") to a temporary display until End Session.",
+                      systemImage: "rectangle.on.rectangle")
+                    .font(Theme.label).fixedSize(horizontal: false, vertical: true)
+            }
             Text(footerDisclosure)
                 .font(Theme.body).foregroundStyle(Theme.textSecondary).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -355,14 +363,15 @@ struct ConnectView: View {
     }
 
     private var footerDisclosure: LocalizedStringKey {
+        let images = model.selectedApplication == nil ? "Screen images" : "Images of the selected app"
         switch model.draft.provider {
         case .openAI:
             if model.draft.plan {
-                return "It clicks and types without asking, and can send, delete or buy. **Esc** takes over. Audio stays on this Mac. Screens and text go to OpenAI using your ChatGPT plan."
+                return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. Audio stays on this Mac. \(images) and text go to OpenAI using your ChatGPT plan."
             }
-            return "It clicks and types without asking, and can send, delete or buy. **Esc** takes over. Your screen and words go to \(ProviderDraft.host), billed to your key."
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go to \(ProviderDraft.host), billed to your key."
         case .local:
-            return "It clicks and types without asking, and can send, delete or buy. **Esc** takes over. Your screen and words go directly to http://\(model.draft.destinationAddress) on this Mac."
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go directly to http://\(model.draft.destinationAddress) on this Mac."
         }
     }
 
@@ -430,10 +439,23 @@ struct PreferencesCard: View {
             }
             if choosing { choices }
             if model.vision == .passed {
-                row("Use Mac pointer for menus", "Move your pointer for menus and hover in the active app.") {
-                    Toggle("Use Mac pointer for menus", isOn: $alignMenuPointer)
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        .disabled(model.hasLive || model.starting)
+                controlTarget
+                if model.hasLive, model.selectedApplication != nil {
+                    DisclosureGroup("App preview") {
+                        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                            if let data = model.appPreview, let image = NSImage(data: data) {
+                                Image(nsImage: image)
+                                    .resizable().scaledToFit()
+                                    .frame(maxHeight: 230)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .accessibilityLabel("Read-only view of the selected app")
+                            } else {
+                                Text("Waiting for the app window…").font(Theme.caption)
+                            }
+                        }
+                        .padding(.top, Theme.small)
+                    }
+                    .font(Theme.label)
                 }
             }
             if model.draft.provider == .openAI {
@@ -472,6 +494,49 @@ struct PreferencesCard: View {
             }
         }
         .onChange(of: keys.down) { _, key in if choosing, let key { choose(key) } }
+    }
+
+    @State private var apps: [NSRunningApplication] = []
+
+    private var controlTarget: some View {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let selected = model.selectedApplication
+        let name = selected.map { $0.localizedName ?? "Unavailable app" } ?? "Full Desktop"
+        return row("Work in", selected == nil
+                   ? "Choose one app to keep using your mouse and keyboard elsewhere."
+                   : "Moves this app’s windows to a temporary display until End Session.") {
+            Menu {
+                Button { model.selectApplication(nil) } label: {
+                    if selected == nil { Label("Full Desktop", systemImage: "checkmark") }
+                    else { Text("Full Desktop") }
+                }
+                if selected == nil {
+                    Toggle("Use Mac pointer for desktop menus", isOn: $alignMenuPointer)
+                }
+                Section("Independent control") {
+                    ForEach(apps, id: \.processIdentifier) { app in
+                        let title = app.localizedName ?? "Unavailable app"
+                        let duplicate = apps.filter { $0.localizedName == title }.count > 1
+                        let label = duplicate ? "\(title) (\(app.processIdentifier))" : title
+                        Button { model.selectApplication(app) } label: {
+                            if selected == app { Label(label, systemImage: "checkmark") }
+                            else { Text(label) }
+                        }
+                    }
+                    if apps.isEmpty { Text("Open an app to choose it here") }
+                }
+            } label: { Text(name).lineLimit(1).truncationMode(.middle) }
+            .frame(width: 156)
+            .accessibilityLabel("Work in \(name)")
+            .disabled(model.hasLive || model.starting)
+            .onAppear { apps = model.applications }
+            .onReceive(workspace.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+                .merge(with: workspace.publisher(for: NSWorkspace.didTerminateApplicationNotification),
+                       workspace.publisher(for: NSWorkspace.didHideApplicationNotification),
+                       workspace.publisher(for: NSWorkspace.didUnhideApplicationNotification))) { _ in
+                apps = model.applications
+            }
+        }
     }
 
     private var choices: some View {
