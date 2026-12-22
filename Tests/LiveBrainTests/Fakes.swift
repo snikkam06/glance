@@ -51,6 +51,7 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     var windowList: [WindowStamp] = [WindowStamp(id: 1, pid: 42, bounds: CGRect(x: 0, y: 0, width: 200, height: 120), isOwn: false)]
     var secureInput = false
     var opened: [String] = []
+    private(set) var firstLaunch: Double?
     var sites: [(URL, String?)] = []
     func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws {
         try commit { sites.append((url, browser)) }
@@ -87,7 +88,10 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     var beforeOpening: (() -> Void)?
     func openApp(_ name: String, commit: (() -> Void) throws -> Void) async throws {
         beforeOpening?()
-        try commit { opened.append(name) }
+        try commit {
+            if firstLaunch == nil { firstLaunch = nowMs() }
+            opened.append(name)
+        }
     }
 }
 

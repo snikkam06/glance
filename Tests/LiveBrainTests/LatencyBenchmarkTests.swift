@@ -6,11 +6,75 @@ import XCTest
 /// Both revisions run the same picture-driven script. No live provider, desktop, or cost
 /// assigned to a cache hit. Upload counts expose reuse independently of simulated latency.
 @MainActor final class LatencyBenchmarkTests: XCTestCase {
+    private let rounds = min(20, max(1, Int(ProcessInfo.processInfo.environment["OVC_BENCH_ROUNDS"] ?? "") ?? 1))
+
     func testLoadingAndBatchedClicks() async {
-        let rounds = min(20, max(1, Int(ProcessInfo.processInfo.environment["OVC_BENCH_ROUNDS"] ?? "") ?? 1))
         for ticks in [0, 2, 10, 24] {
             for _ in 0..<rounds { await measure(loadingTicks: ticks) }
         }
+    }
+
+    private enum Navigation: CaseIterable { case typed, final, growing }
+
+    func testNavigation() async throws {
+        for mode in Navigation.allCases {
+            for _ in 0..<rounds { try await navigate(mode) }
+        }
+    }
+
+    /// Include keyboard handoff for Send. Speech starts at the first usable partial
+    /// (or at the final when early action is disabled), with no microphone or speech engine.
+    private func navigate(_ mode: Navigation) async throws {
+        let desktop = FakeDesktop(), sink = RecordingSink(), events = Collector(), server = FakeServer()
+        desktop.beforeOpening = { [weak desktop] in desktop?.front = (42, "com.apple.Safari") }
+        server.reply = { request, _ in
+            request.begin()
+            Task {
+                try? await Task.sleep(for: .milliseconds(180))
+                request.say(request.number == 1 ? "open_app Safari\ndone" : "done")
+                request.endText()
+                request.end()
+            }
+        }
+        var options = LiveOptions()
+        options.liveMode = true
+        options.effort = "none"
+        options.tier = "priority"
+        let brain = LiveBrain(options: options, key: PlanAccess.reference, frames: FakeFrames(makeFrame(id: 1)),
+                              desktop: desktop, sink: sink, log: nil, onEvent: events.add,
+                              reader: { _, _, _, _ in throw Rejection.invalid }, connect: { try server.connect() })
+        brain.start()
+        defer { brain.shutdown() }
+        let start = nowMs()
+        var words = "Open Safari"
+        switch mode {
+        case .typed:
+            let held = brain.holdForTyping()
+            let ready = await brain.waitForFocus(sentAt: start, ticket: held)
+            XCTAssertTrue(ready)
+            let ticket = try XCTUnwrap(brain.gate.advance(from: held, accept: true))
+            brain.hear(text: words, ticket: ticket, sent: Sent(at: start, waitMs: nowMs() - start, focusReady: ready))
+        case .final, .growing:
+            let held = brain.gate.advance(held: true)
+            brain.holdForSpeech(ticket: held)
+            if mode == .growing {
+                brain.previewSpeech(words, ticket: held, revision: try XCTUnwrap(brain.gate.reviseSpeech(held)))
+                try await Task.sleep(for: .milliseconds(75))
+                words += " and go to YouTube"
+                brain.previewSpeech(words, ticket: held, revision: try XCTUnwrap(brain.gate.reviseSpeech(held)))
+                try await Task.sleep(for: .milliseconds(275))
+            }
+            let ticket = try XCTUnwrap(brain.gate.advance(from: held, accept: true))
+            brain.hearVoice(words, ticket: ticket, original: held, enabled: mode == .growing)
+        }
+        let ended = await waitUntil { !brain.isTaskOpen }
+        let total = Int(nowMs() - start)
+        XCTAssertTrue(ended && events.kinds().contains(.finished))
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(desktop.sites.map { $0.0.host }, mode == .growing ? ["www.youtube.com"] : [])
+        XCTAssertTrue(sink.actions.isEmpty)
+        let elapsed = Int(try XCTUnwrap(desktop.firstLaunch) - start)
+        print("NAVIGATION mode=\(mode) first=\(elapsed) total=\(total) requests=\(server.requests.count)")
     }
 
     private func measure(loadingTicks: Int) async {
