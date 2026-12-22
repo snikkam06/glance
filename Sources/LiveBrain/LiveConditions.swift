@@ -138,8 +138,11 @@ enum LocalRecognition {
     static func resolve(_ condition: LiveCondition, frames: LiveFrameSource, desktop: LiveDesktop,
                         expectedPID: Int32?, geometry: LiveGeometry, earliest: Double?, valid: () -> Bool,
                         timeout: Double = 1650) async -> Match {
-        guard let pid = expectedPID, condition != .invalid else { return .unavailable }
+        guard let pid = expectedPID, condition != .invalid, desktop.applicationPID == geometry.applicationPID,
+              geometry.applicationPID == nil || geometry.applicationPID == pid else { return .unavailable }
         let limit = nowMs() + timeout
+        let filtered = geometry.applicationPID == nil ? nil : frames as? LiveScreen
+        var requestedRefresh = false, requestedConfirmation = false
         var previous: LiveFrame?, scanned: LiveFrame?, points: [CGPoint] = []
         var focused: ElementRef?, focusCheck = 0.0, since = nowMs()
         func safe() -> Bool {
@@ -153,6 +156,12 @@ enum LocalRecognition {
             let checked = frames.checkedAt
             guard let frame = frames.latest, frame.geometry == geometry else { return .unavailable }
             let fresh = checked >= (earliest ?? 0) && nowMs() - checked < 350
+            // A quiet popup can stop drawing while the model reads it.
+            // One filtered refresh can provide evidence, never permission.
+            if !fresh, !requestedRefresh, let filtered, nowMs() >= (earliest ?? 0) + 35 {
+                requestedRefresh = true
+                filtered.requestRefresh(for: geometry)
+            }
             if fresh {
                 switch condition {
                 case .invalid: return .unavailable
@@ -165,7 +174,13 @@ enum LocalRecognition {
                     if target.isPassword == true { return .unavailable }
                     if target.isPassword == false, target.isTextInput, target.pid == pid, let element = target.element, element.pid == pid {
                         // A single frozen capture after a shortcut cannot authorize typing.
-                        if focused == element, nowMs() - since >= 24, earliest == nil || checked > focusCheck { return .field(element) }
+                        if focused == element, nowMs() - since >= 24 {
+                            if earliest == nil || checked > focusCheck { return .field(element) }
+                            if !requestedConfirmation, let filtered {
+                                requestedConfirmation = true
+                                filtered.requestRefresh(for: geometry)
+                            }
+                        }
                         if focused != element { focused = element; since = nowMs(); focusCheck = checked }
                     } else { focused = nil }
                 case .text(let label), .click(let label):

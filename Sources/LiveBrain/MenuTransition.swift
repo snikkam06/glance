@@ -113,6 +113,12 @@ struct MenuTransition {
         return bounds.insetBy(dx: -32, dy: -24).intersection(CGRect(origin: .zero, size: geometry.pixels))
     }
 
+    func lostHoveredPopup(in current: [WindowStamp]) -> Bool {
+        guard hover, let pid, let point = geometry.point(pixel.x, pixel.y),
+              let popup = WindowList.front(at: point, in: windows), popup.pid == pid, popup.layer > 0 else { return false }
+        return !current.contains(popup)
+    }
+
     /// Native menus can be separate windows, including over another app.
     /// These bounds are for reading only. They never identify a click target.
     func popupRegion(in current: [WindowStamp]) -> CGRect? {
@@ -173,7 +179,8 @@ struct MenuTransition {
     /// the hover timer even when that first change fills a large rectangle.
     func observe(_ frames: LiveFrameSource, valid: @Sendable () -> Bool) async -> LiveFrame? {
         let fallback = input + (hover ? 480 : 200)
-        let deadline = fallback + 180
+        var deadline = fallback + 180
+        var requested = false
         var previous: LiveFrame?, changedAt = input, canFinishEarly = false
         while valid(), !Task.isCancelled {
             let checked = frames.checkedAt
@@ -186,6 +193,12 @@ struct MenuTransition {
                 canFinishEarly = !hover && expandedRegion(in: frame) != nil
             }
             if checked >= changedAt + 55, canFinishEarly || checked >= fallback { return frame }
+            if !requested, geometry.applicationPID != nil, let screen = frames as? LiveScreen,
+               checked < fallback, nowMs() >= fallback {
+                requested = true
+                deadline = fallback + 500
+                screen.requestRefresh(for: geometry)
+            }
             if nowMs() >= deadline { return checked >= fallback ? frame : nil }
             do { try await Task.sleep(for: .milliseconds(10)) } catch { return nil }
         }

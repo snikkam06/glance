@@ -83,6 +83,7 @@ public final class LiveRunLog: @unchecked Sendable {
         if case .wait = step.command { fields["woke_early"] = wokeEarly }
         if unreadable { fields["unreadable"] = true }
         if systemPointer { fields["system_pointer"] = true }
+        if frame.geometry.applicationPID != nil { fields["independent"] = true }
         fields["patch_changed"] = outcome.changed
         fields["guard_ms"] = guardMs
         fields["posted_ms"] = posted?.first

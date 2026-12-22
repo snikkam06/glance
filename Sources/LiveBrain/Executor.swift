@@ -33,6 +33,7 @@ public final class LiveGate: @unchecked Sendable {
     private var accepted: Int?
     private var releaseDrag: (@Sendable () throws -> Void)?
     private var dragDestination: PointerDestination?
+    private var leaveApplication: (@Sendable () -> Void)?
 
     public init() {}
 
@@ -79,7 +80,31 @@ public final class LiveGate: @unchecked Sendable {
 
     /// The task of `run` is over. Words taken since then are still on their way and stay interruptible.
     func finish(_ run: Int) {
-        lock.withLock { if let accepted, accepted <= run { self.accepted = nil } }
+        lock.withLock {
+            if let accepted, accepted <= run {
+                self.accepted = nil
+                endFocus()
+            }
+        }
+    }
+
+    /// Runs only for a submitted task. The owning app can then handle
+    /// buttons at the position of the directed move even after losing key.
+    @MainActor func focusApplication(run: Int, sink: any InputSink) throws -> Bool {
+        guard let device = sink as? any PreparedInputSink, device.applicationPID != nil,
+              lock.withLock({ leaveApplication == nil }), let focus = try device.prepareFocus() else { return false }
+        return try lock.withLock {
+            guard permits(run, nil), accepted != nil else { throw Rejection.superseded }
+            guard leaveApplication == nil else { return false }
+            try focus.enter()
+            leaveApplication = focus.leave
+            return true
+        }
+    }
+
+    private func endFocus() {
+        leaveApplication?()
+        leaveApplication = nil
     }
 
     /// The user takes over, with Esc or by using the Mac. Esc also drops what is still being said or transcribed; any
@@ -154,6 +179,7 @@ public final class LiveGate: @unchecked Sendable {
 
     private func step(held: Bool, stop: Bool) -> Int {
         endDrag()
+        if stop { endFocus() }
         epoch += 1
         if stop { (lastStop, accepted) = (epoch, nil) }
         speaking = held
@@ -229,6 +255,12 @@ public final class LiveGate: @unchecked Sendable {
 
 /// Everything the executor reads from the Mac. Unit tests replace it.
 @MainActor public protocol LiveDesktop: AnyObject {
+    /// Session-pinned app. Its own window order and focus are used even when
+    /// the user is typing in a different foreground process.
+    var applicationPID: Int32? { get }
+    /// A directed key can still go to a different window of the same app.
+    /// When known, its focused window must be on the captured display.
+    var focusedWindowFrame: CGRect? { get }
     func target(at point: CGPoint) -> LiveTarget
     func locations(of label: String, in frame: LiveFrame) async -> [CGPoint]
     func focus() -> LiveTarget
@@ -260,6 +292,27 @@ public final class LiveGate: @unchecked Sendable {
 }
 
 public extension LiveDesktop {
+    var applicationPID: Int32? { nil }
+    var focusedWindowFrame: CGRect? { nil }
+
+    internal func checkApplicationKeyboard() throws {
+        guard applicationPID != nil, let window = focusedWindowFrame else { return }
+        guard display().contains(window) else { throw Rejection.focusChanged }
+    }
+
+    /// A session can only look and act on the same surface. Recheck before
+    /// sending images (including partial speech) and again at dispatch.
+    internal func checkSurface(_ frame: LiveFrame, sink: any InputSink) throws {
+        guard frame.geometry.applicationPID == applicationPID,
+              (sink as? any PreparedInputSink)?.applicationPID == applicationPID else { throw Rejection.windowChanged }
+        guard let pid = applicationPID else { return }
+        guard pid > 0, pid != getpid(), let app = frontApp(), app.pid == pid,
+              display() == frame.geometry.display,
+              windows().contains(where: { $0.pid == pid && !$0.isOwn && $0.layer == 0 &&
+                  $0.bounds.intersects(frame.geometry.display) }) else { throw Rejection.windowChanged }
+        if LiveHardLines.isBlocked(bundleID: app.bundleID) { throw Rejection.blockedApp }
+        if secureInput { throw Rejection.secureField }
+    }
     func pointerWindow(at point: CGPoint) -> Int? { nil }
     func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] { [] }
     /// A desktop without accessibility trees to wake, such as a test's, has nothing to do here.
@@ -415,6 +468,7 @@ struct StepContext {
 
     private func run(_ step: Step, _ context: StepContext) async throws -> Outcome {
         try user()
+        try checkScope(context)
         if step.command.usesKeyboard { try await finishOpening(context) }
         let frame = context.frame
         var points: [CGPoint] = []
@@ -499,7 +553,22 @@ struct StepContext {
             if let field = typingTarget?.field { onTypingField(field, context) }
         }
         var destination = inspected.destination
-        if context.alignMenuPointer, !holding, speechRevision == nil, let point = points.first {
+        if context.retryingMenu {
+            switch step.command {
+            case .hold, .drag, .click(_, _, .double):
+                throw Self.refuse("pointer_window", "use one checked menu action at this target", .windowChanged)
+            default: break
+            }
+        }
+        if let pid = desktop.applicationPID {
+            try checkScope(context)
+            if !holding, !points.isEmpty {
+                guard destination?.pid == pid, destination?.alignCursor == false,
+                      inspected.targets.allSatisfy({ $0.pid == nil || $0.pid == pid }) else {
+                    throw Self.refuse("pointer_window", "the point is outside the selected app", .windowChanged)
+                }
+            }
+        } else if context.alignMenuPointer, !holding, speechRevision == nil, let point = points.first {
             destination = try pointerDestination(step, context, inspected: inspected, point: point, front: front)
         }
         try await inject(step.command, points, target: target, destination: destination,
@@ -519,6 +588,16 @@ struct StepContext {
         default: lastClick = nil
         }
         return .executed(startedAt: started, finishedAt: nowMs(), changed: changed)
+    }
+
+    /// Check the capture, the inspected application and both input channels
+    /// together. A lost background app never reverts to desktop input.
+    private func checkScope(_ context: StepContext) throws {
+        try desktop.checkSurface(context.frame, sink: sink)
+        guard let pid = desktop.applicationPID else { return }
+        guard context.front == pid, frames.latest?.geometry == context.frame.geometry else {
+            throw Self.refuse("target_changed", "the selected app is no longer available on this display", .windowChanged)
+        }
     }
 
     private struct Click {
@@ -580,6 +659,7 @@ struct StepContext {
     /// A click is checked against the pixels and the window at its point. A key has no point, so what counts is what would
     /// take it now, and that the screen is still the one it was planned on. Looked at once, right before it is sent.
     private func checkKeyboard(_ context: StepContext, has focus: ElementRef?) throws {
+        try desktop.checkApplicationKeyboard()
         let expected = expected(context)
         if let front = expected.front, desktop.frontApp()?.pid != front {
             throw Refusal(code: "front_app", message: "another app came to the front; look at the new image", reason: .focusChanged)
@@ -762,13 +842,6 @@ struct StepContext {
         switch step.command {
         case .move, .click(_, _, .right): break
         case .click(_, _, .left) where menu: break
-        case .hold, .drag, .click(_, _, .double):
-            // These gestures use window-directed delivery. Never use them
-            // to press through the same target that failed a menu check.
-            if context.retryingMenu {
-                throw Self.refuse("pointer_window", "use one checked menu action at this target", .windowChanged)
-            }
-            return direct
         default: return direct
         }
         guard let expected = context.front, let hit = inspected.fronts.first else {
@@ -995,6 +1068,7 @@ struct StepContext {
         do {
             for (index, piece) in pieces.enumerated() {
                 try user()
+                if index > 0 { try desktop.checkApplicationKeyboard() }
                 guard desktop.frontApp()?.pid == app else {
                     throw Refusal(code: "front_app", message: "another app came to the front while typing", reason: .focusChanged)
                 }
@@ -1052,30 +1126,55 @@ struct StepContext {
 
 /// The real Mac behind `LiveDesktop`.
 @MainActor public final class SystemDesktop: LiveDesktop {
-    public private(set) weak var capsule: LiveCapsule?
+    private weak var panel: LiveCapsule?
+    private let application: NSRunningApplication?
+    private let displayID: CGDirectDisplayID?
+    public let applicationPID: Int32?
+    // A background click should not draw the avatar over unrelated work.
+    public var capsule: LiveCapsule? { application == nil ? panel : nil }
 
-    public init(capsule: LiveCapsule? = nil) { self.capsule = capsule }
+    public init(capsule: LiveCapsule? = nil, application: NSRunningApplication? = nil, displayID: CGDirectDisplayID? = nil) {
+        panel = capsule
+        self.application = application
+        self.displayID = displayID
+        applicationPID = application?.processIdentifier
+    }
 
     public func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] {
         await LocalRecognition.find(label, in: frame)
     }
 
-    public func target(at point: CGPoint) -> LiveTarget { LiveAccessibility.target(at: point) }
-    public func focus() -> LiveTarget { LiveAccessibility.focus() }
-    public func focusedElement() -> ElementRef? { LiveAccessibility.focusedElement() }
-    public func wakeAccessibility(pid: Int32) -> Bool { LiveAccessibility.voiceOver.expose(pid) }
-    public func display() -> CGRect { CGDisplayBounds(CGMainDisplayID()) }
+    public func target(at point: CGPoint) -> LiveTarget { LiveAccessibility.target(at: point, in: applicationPID) }
+    public func focus() -> LiveTarget { LiveAccessibility.focus(in: applicationPID) }
+    public var focusedWindowFrame: CGRect? { applicationPID.flatMap { LiveAccessibility.focusedWindow(in: $0) } }
+    public func focusedElement() -> ElementRef? { LiveAccessibility.focusedElement(in: applicationPID) }
+    public func wakeAccessibility(pid: Int32) -> Bool {
+        (applicationPID == nil || applicationPID == pid) && LiveAccessibility.voiceOver.expose(pid)
+    }
+    public func display() -> CGRect { CGDisplayBounds(displayID ?? CGMainDisplayID()) }
     public func frontApp() -> (pid: Int32, bundleID: String?)? {
-        NSWorkspace.shared.frontmostApplication.map { ($0.processIdentifier, $0.bundleIdentifier) }
+        if let application, let pid = applicationPID {
+            guard let displayID, CGDisplayIsActive(displayID) != 0, displayID != CGMainDisplayID(),
+                  CGDisplayIsInMirrorSet(displayID) == 0,
+                  !application.isTerminated, !application.isHidden, application.processIdentifier == pid else { return nil }
+            return (pid, application.bundleIdentifier)
+        }
+        return NSWorkspace.shared.frontmostApplication.map { ($0.processIdentifier, $0.bundleIdentifier) }
     }
     public func bundleID(pid: Int32) -> String? { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
     public func pointerWindow(at point: CGPoint) -> Int? {
+        if applicationPID != nil { return WindowList.front(at: point, in: windows())?.id ?? 0 }
         let cocoa = PointerDestination.appKitPoint(point, primary: display())
         return NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
     }
     /// Every window in its real front-to-back order, so Glance's own windows block a click only where they are
     /// in front. Click-through ones, such as tooltips, never receive a click and are left out.
     public func windows() -> [WindowStamp] {
+        if let pid = applicationPID {
+            guard frontApp() != nil else { return [] }
+            let bounds = display()
+            return WindowList.snapshot().filter { $0.pid == pid && !$0.isOwn && $0.layer >= 0 && $0.bounds.intersects(bounds) }
+        }
         let clickThrough = (NSApp?.windows ?? []).filter(\.ignoresMouseEvents).map(\.windowNumber)
         return WindowList.clickable(WindowList.snapshot(), clickThrough: Set(clickThrough))
     }
@@ -1083,14 +1182,28 @@ struct StepContext {
     public var secureInput: Bool { IsSecureEventInputEnabled() }
     public var ownsKeyboard: Bool { (NSApp?.windows ?? []).contains { $0.isVisible && $0.isKeyWindow } }
 
-    public func text(of field: ElementRef) -> String? { secureInput ? nil : LiveAccessibility.text(of: field) }
+    public func text(of field: ElementRef) -> String? {
+        guard !secureInput, applicationPID == nil || applicationPID == field.pid else { return nil }
+        return LiveAccessibility.text(of: field)
+    }
     public func apps() -> [String] {
+        if let application { return application.localizedName.map { [$0] } ?? [] }
         let front = NSWorkspace.shared.frontmostApplication
         let names = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0 != front }.compactMap(\.localizedName)
         return (front?.localizedName).map { [$0] + names } ?? names
     }
 
     public func openApp(_ name: String, commit: (() -> Void) throws -> Void) async throws {
+        if let application {
+            guard frontApp() != nil,
+                  [application.localizedName, application.bundleIdentifier, application.bundleURL?.deletingPathExtension().lastPathComponent]
+                    .compactMap({ $0 }).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else {
+                throw Refusal(code: "no_app", message: "only the selected app is available in this session", reason: .unknownTarget)
+            }
+            // It is already the target. Do not ask Workspace to activate it.
+            try commit {}
+            return
+        }
         guard let url = Self.findApp(name) else {
             throw Refusal(code: "no_app", message: "no app named \(name.prefix(40))", reason: .unknownTarget)
         }
@@ -1123,6 +1236,7 @@ struct StepContext {
     }
 
     public func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws {
+        guard applicationPID == nil else { throw Rejection.unknownTarget }
         let workspace = NSWorkspace.shared
         let app = browser.map { workspace.urlForApplication(withBundleIdentifier: $0) } ?? workspace.urlForApplication(toOpen: url)
         guard let app, let id = Bundle(url: app)?.bundleIdentifier, VoiceNavigation.browsers.contains(id),

@@ -334,32 +334,48 @@ public enum LiveAccessibility {
         return LiveTarget(label: label, isPassword: isPassword, pid: first.pid, element: first, lineage: lineage)
     }
 
-    public static func target(at point: CGPoint) -> LiveTarget {
+    private static func root(_ pid: Int32?) -> AXUIElement {
+        guard let pid else { return system }
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.25)
+        return application
+    }
+
+    public static func target(at point: CGPoint, in pid: Int32? = nil) -> LiveTarget {
         var found: AXUIElement?
-        guard AXIsProcessTrusted(), AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
+        guard AXIsProcessTrusted(), AXUIElementCopyElementAtPosition(root(pid), Float(point.x), Float(point.y), &found) == .success,
               let found else { return LiveTarget() }
         let target = describe(found)
         // A click usually comes before typing, so the tree starts building before the field is read.
-        if let pid = target.pid { tree.expose(pid) }
+        if let owner = target.pid, pid == nil || owner == pid { tree.expose(owner) }
         return target
     }
 
-    public static func focusedElement() -> ElementRef? {
-        AXIsProcessTrusted() ? element(system, kAXFocusedUIElementAttribute).map(ref) : nil
+    public static func focusedElement(in pid: Int32? = nil) -> ElementRef? {
+        AXIsProcessTrusted() ? element(root(pid), kAXFocusedUIElementAttribute).map(ref) : nil
+    }
+
+    static func focusedWindow(in pid: Int32) -> CGRect? {
+        guard AXIsProcessTrusted(), let window = element(root(pid), kAXFocusedWindowAttribute) else { return nil }
+        return frame(of: window)
     }
 
     /// Read just the geometry of an already checked field off the input path.
     static func fieldCenter(_ field: ElementRef) -> CGPoint? {
-        guard CFGetTypeID(field.object as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
-        let element = field.object as! AXUIElement
+        guard CFGetTypeID(field.object as CFTypeRef) == AXUIElementGetTypeID(),
+              let rect = frame(of: field.object as! AXUIElement) else { return nil }
+        return CGPoint(x: rect.midX, y: rect.midY)
+    }
+
+    static func frame(of element: AXUIElement) -> CGRect? {
         guard let position = value(element, kAXPositionAttribute), let size = value(element, kAXSizeAttribute),
               CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var origin = CGPoint.zero, extent = CGSize.zero
         guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
               AXValueGetValue(size as! AXValue, .cgSize, &extent),
               extent.width > 0, extent.height > 0 else { return nil }
-        let center = CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
-        return center.x.isFinite && center.y.isFinite ? center : nil
+        let rect = CGRect(origin: origin, size: extent)
+        return rect.maxX.isFinite && rect.maxY.isFinite ? rect : nil
     }
 
     /// Text of one field, whichever field has the keyboard by now. Never of a password field.
@@ -372,12 +388,13 @@ public enum LiveAccessibility {
     }
 
     /// The focused field, plus the button Return would press in the focused window.
-    public static func focus() -> LiveTarget {
-        if AXIsProcessTrusted(), let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier { tree.expose(pid) }
-        var target = (AXIsProcessTrusted() ? element(system, kAXFocusedUIElementAttribute).map(describe) : nil) ?? LiveTarget()
+    public static func focus(in applicationPID: Int32? = nil) -> LiveTarget {
+        let pid = applicationPID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if AXIsProcessTrusted(), let pid { tree.expose(pid) }
+        var target = (AXIsProcessTrusted() ? element(root(applicationPID), kAXFocusedUIElementAttribute).map(describe) : nil)
+            ?? LiveTarget()
         if IsSecureEventInputEnabled() { target.isPassword = true }
-        if target.label.isEmpty, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           let window = element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute),
+        if target.label.isEmpty, let pid, let window = element(root(pid), kAXFocusedWindowAttribute),
            let button = element(window, kAXDefaultButtonAttribute) {
             // Return presses this button, so another one in its place is another target.
             target.label = describe(button).label

@@ -36,7 +36,7 @@ enum TraceSchema {
     /// Needed to sort lines into tasks. Never exported.
     static let links: Set<String> = ["task", "request", "utterance", "wall_ms"]
     static let flags: Set<String> = ["stale", "confirmed", "dry_run", "focus_ready", "allowed", "woke_early", "typed",
-                                     "reused", "chained", "unreadable", "system_pointer"]
+                                     "reused", "chained", "unreadable", "system_pointer", "independent"]
 
     static let outcomes: Set<String> = ["finished", "no_action", "unverified", "asked", "previewed", "failed", "stopped", "replaced"]
     static let failures: Set<String> = [

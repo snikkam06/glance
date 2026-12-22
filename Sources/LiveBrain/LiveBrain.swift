@@ -168,6 +168,7 @@ public struct Sent: Sendable {
             if self.speaking { throw Refusal(code: "speaking", message: "the user started speaking", reason: .superseded) }
         }
         executor.onTypingField = { [weak self] field, context in
+            guard context.frame.geometry.applicationPID == nil else { return }
             let run = context.run, turn = context.turn
             Task { @MainActor [weak self] in
                 let center = await Task.detached(priority: .utility) { LiveAccessibility.fieldCenter(field) }.value
@@ -185,7 +186,7 @@ public struct Sent: Sendable {
 
     public func start() {
         guard loop == nil else { return }
-        log?.write("session_started", ["build": BuildInfo.revision])
+        log?.write("session_started", ["build": BuildInfo.revision, "independent": desktop.applicationPID != nil])
         performance?.attach(socket)
         socket?.open()
         loop = Task { [weak self] in await self?.runLoop() }
@@ -215,6 +216,7 @@ public struct Sent: Sendable {
             guard !Task.isCancelled else { return nil }
             var request = LiveRequest(options: options, history: [["role": "user", "content": context + words]], frame: preview, chain: nil)
             request.planningOnly = true
+            if preview.geometry.applicationPID != nil { request.focus = Self.independentFocus }
             var observation: String?
             var receivedRevision = -1
             let line: (String) -> Void = {
@@ -702,12 +704,28 @@ public struct Sent: Sendable {
         while limit.map({ turns < $0 }) ?? true {
             turns += 1
             try Task.checkCancellation()
-            var frame: LiveFrame?
+            var frame: LiveFrame?, observation = run
             // While the user is speaking nothing runs; the words that follow decide what happens. Both can also
             // begin while the screen settles, so a picture is sent only when neither did.
             repeat {
                 while mustHold { try await Task.sleep(nanoseconds: 10_000_000) }
                 if stopRequested { break }
+                observation = run
+                if desktop.applicationPID != nil {
+                    do {
+                        guard let before = frames.latest else { throw Rejection.streamStalled }
+                        try desktop.checkSurface(before, sink: executor.sink)
+                        guard desktop.focus().isPassword != true else { throw Rejection.secureField }
+                        if try gate.focusApplication(run: run, sink: executor.sink) {
+                            // Focus can redraw controls. Let the first decision use
+                            // the new state, never a pre-activation click target.
+                            lookAt = nowMs() + 100
+                        }
+                    } catch {
+                        if gate.isCurrent(observation) { stopTask(error as? Rejection ?? .inputFailed) }
+                        return
+                    }
+                }
                 // After a switch to another app the picture counts once its window has stopped moving.
                 if let transition = menu, pending.isEmpty {
                     let ticket = run, gate = gate
@@ -724,7 +742,18 @@ public struct Sent: Sendable {
                 (liveBefore, livePost) = (nil, nil)
             } while mustHold
             if stopRequested { break }
-            guard let frame else { throw Rejection.streamStalled }
+            guard let frame else {
+                // Before takeWords, a thrown error would requeue this same
+                // submission and skip the required post-focus observation.
+                if desktop.applicationPID != nil, !pending.isEmpty {
+                    guard gate.isCurrent(observation) else {
+                        lookAt = nowMs()
+                        continue
+                    }
+                    return stopTask(.streamStalled)
+                }
+                throw Rejection.streamStalled
+            }
             // Real input that could not be posted is not worth a request or a screenshot. Posting checks again.
             do { try (executor.sink as? any PreparedInputSink)?.checkListening() } catch {
                 stopTask(.listeningLost)
@@ -896,7 +925,9 @@ public struct Sent: Sendable {
         case .answered(let text, let point):
             interrupted = nil
             taskLog?.write("answer_given", ["text_length": text.count, "notes_length": ledger.notesLength, "confirmed": point != nil])
-            end(run, LabEvent(.answered, run: run, note: text, point: point))
+            // Keep the answer beside the visible capsule when its subject
+            // is on the independent display.
+            end(run, LabEvent(.answered, run: run, note: text, point: desktop.applicationPID == nil ? point : nil))
         case .asked(let question):
             askedQuestion = question
             keep("You asked the user: " + question)
@@ -1016,8 +1047,16 @@ public struct Sent: Sendable {
         interrupted = nil
     }
 
+    private nonisolated static let independentFocus = """
+     Independent control. Only the selected app's windows are visible. The user may be working in another app. \
+    Use visible in-app controls and menus. Stay within this app. Do not switch apps, use the system menu bar, or rely on the Mac pointer. \
+    Hover a visible submenu parent and inspect the next image before selecting a child. \
+    If the parent still shows a submenu arrow and no children opened, click that parent once. Never guess a hidden item.
+    """
+
     /// `cancelled`: the words say to drop the task.
     private func turn(_ frame: LiveFrame, menu priorMenu: MenuTransition?) async throws -> (ending: Ending?, cancelled: Bool, pacing: Pacing) {
+        try desktop.checkSurface(frame, sink: executor.sink)
         var options = self.options
         options.effort = adaptive ? ledger.work.nextEffort(for: options, verifying: verifying) : effort
         let profile = options.profile
@@ -1025,7 +1064,12 @@ public struct Sent: Sendable {
         chain = nil
         request.avatarCues = options.provider == .openAI && !verifying && !ledger.work.readOnly
         let front = desktop.frontApp(), focus = desktop.focusedElement()
-        if let app = front?.bundleID { request.focus = " In front: \(app)." + (focus.map { " Keyboard focus: \($0.role)." } ?? "") }
+        if desktop.applicationPID != nil {
+            request.focus = Self.independentFocus + (front?.bundleID.map { " Selected app: \($0)." } ?? "")
+        } else if let app = front?.bundleID {
+            request.focus = " In front: \(app)."
+        }
+        if let focus { request.focus += " Keyboard focus: \(focus.role)." }
         if typedReview != nil, !verifying {
             request.focus += " Compare the full text with what you typed. Before Return, verify the intended result is highlighted. If uncertain, inspect or choose the exact visible row."
         }
@@ -1043,6 +1087,7 @@ public struct Sent: Sendable {
         let menu = LiveHardLines.isBlocked(bundleID: front?.bundleID) ? nil :
             priorMenu?.continuing(pid: front?.pid, windows: windows, geometry: frame.geometry)
         if let menu, closeUp == nil {
+            let lostPopup = desktop.applicationPID != nil && menu.lostHoveredPopup(in: windows)
             if let region = menu.popupRegion(in: windows) {
                 closeUp = region
                 taskLog?.write("menu_window")
@@ -1050,10 +1095,16 @@ public struct Sent: Sendable {
                 closeUp = region
                 taskLog?.write("menu_change")
             }
-            if closeUp == nil {
+            if lostPopup {
+                request.focus += " The popup under the last hover disappeared or moved. Discard the old row coordinates. Inspect the new image for a visible submenu or its opener. Reopen only if clearly dismissed and still needed."
+            } else if closeUp == nil {
                 if menu.explicit || !menu.hover { closeUp = menu.contextualRegion }
                 taskLog?.write("menu_uncertain")
-                request.focus += " No clear menu expansion detected. Inspect the area around the pointer. Hover a visible submenu parent with menu x y hover. Never click a guessed row. Keep the user's input restrictions."
+                if menu.hover, desktop.applicationPID != nil {
+                    request.focus += " No clear menu expansion detected after hover. Check the fresh image. If the same parent still shows a submenu arrow and its children are absent, use menu x y click on that parent once. Never repeat a possible selection."
+                } else {
+                    request.focus += " No clear menu expansion detected. Inspect the area around the pointer. Hover a visible submenu parent with menu x y hover. Never click a guessed row. Keep the user's input restrictions."
+                }
             } else {
                 request.focus += " Inspect the changed area. Did the menu expand, close or complete the action? Never repeat a possible selection."
             }
@@ -1454,7 +1505,8 @@ public struct Sent: Sendable {
             }
             log?.write("command_ready", at: arrived, ["name": step.name, "frame_ms": frame.capturedAt, "utterance": utterance])
             let target = step.coordinates.first.flatMap { (resolved?.frame ?? frame).geometry.point($0.0, $0.1) }
-            emit(LabEvent(.command, run: run, turn: turn, frameID: frame.id, verb: step.verb, point: target))
+            emit(LabEvent(.command, run: run, turn: turn, frameID: frame.id, verb: step.verb,
+                          point: desktop.applicationPID == nil ? target : nil))
             let latest = frames.latest
             var attempt: ProgressWatch.Entry?
             var visit: ProgressWatch.Visit?
@@ -1491,7 +1543,7 @@ public struct Sent: Sendable {
                                       windows: resolved?.windows ?? windows, front: expectedPID, focus: focus,
                                       expectedClick: resolved, requiredField: step.command.usesKeyboard ? boundField ?? multilineField : nil,
                                       typedReview: step.command.pressesReturn ? typedReview : nil,
-                                      alignMenuPointer: options.alignMenuPointer,
+                                      alignMenuPointer: desktop.applicationPID == nil && options.alignMenuPointer,
                                       followingMenu: pacing.input == nil && menu?.covers(target, in: resolved?.windows ?? windows) == true,
                                       retryingMenu: progress.retryingMenu(visit))
             let task = Task { [executor] in await executor.perform(step, context) }
@@ -1561,7 +1613,7 @@ public struct Sent: Sendable {
                                   changed: changed, note: message))
                 }
                 if (reason == .staleTarget || reason == .windowChanged), step.command.isPointer, executor.posted == nil {
-                    if reason == .windowChanged, options.alignMenuPointer, !context.retryingMenu {
+                    if !context.retryingMenu, desktop.applicationPID != nil || (reason == .windowChanged && context.alignMenuPointer) {
                         progress.missed(visit, native: executor.menuTarget || context.followingMenu)
                     }
                     missedTargets += 1
@@ -1577,7 +1629,11 @@ public struct Sent: Sendable {
                                               : outcome.forModel))
             if case .refused(_, _, let reason, _) = outcome, reason == .unknownTarget || reason == .windowChanged,
                step.name == "menu" || executor.menuTarget {
-                results.append("The pointer could not reach this menu. Check the foreground window and visible target. Do not substitute a plain click or hold at the refused point. Respect the user's input restrictions.")
+                if desktop.applicationPID != nil {
+                    results.append("This menu input did not run. An open popup may have moved or closed. Inspect the selected app again. Use only a visible control and keep the user's input restrictions. Do not click through a missing menu or activate the app.")
+                } else {
+                    results.append("The pointer could not reach this menu. Check the foreground window and visible target. Do not substitute a plain click or hold at the refused point. Respect the user's input restrictions.")
+                }
             }
             // A model that counts in pixels would otherwise jump past what it meant to read.
             if outcome.ran, let asked = Step.cappedScroll(in: line) {

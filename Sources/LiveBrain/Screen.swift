@@ -12,13 +12,18 @@ public struct LiveGeometry: Equatable, Sendable {
     public let display: CGRect
     /// Size of the image the model sees.
     public let pixels: CGSize
+    /// An app-only capture is a different input surface even at identical
+    /// display bounds. Nil is the shared desktop.
+    public let applicationPID: Int32?
 
-    public init(display: CGRect, pixels: CGSize) { (self.display, self.pixels) = (display, pixels) }
+    public init(display: CGRect, pixels: CGSize, applicationPID: Int32? = nil) {
+        (self.display, self.pixels, self.applicationPID) = (display, pixels, applicationPID)
+    }
 
-    public init(display: CGRect, longEdge: CGFloat) {
+    public init(display: CGRect, longEdge: CGFloat, applicationPID: Int32? = nil) {
         let scale = min(1, longEdge / max(display.width, display.height))
         self.init(display: display, pixels: CGSize(width: (display.width * scale).rounded(),
-                                                   height: (display.height * scale).rounded()))
+                                                   height: (display.height * scale).rounded()), applicationPID: applicationPID)
     }
 
     public func point(_ x: Double, _ y: Double) -> CGPoint? {
@@ -95,10 +100,12 @@ public protocol LiveFrameSource: AnyObject, Sendable {
 }
 
 extension LiveFrameSource {
-    /// The newest frame once the screen is known up to `time`. Returns nil only when cancelled or no frame ever came.
+    /// The newest frame once the screen is known up to `time`. A filtered
+    /// capture must confirm freshness even when the app stopped drawing.
     /// A click whose result is already on the screen does not wait for `time`: one check later, if the picture still holds.
     func settled(at time: Double, after click: ClickResult? = nil, timeout: Double = 600) async -> LiveFrame? {
         var result: LiveFrame?
+        var requested = false
         while checkedAt < time, nowMs() < time + timeout {
             // Read in this order, so the picture is never older than the check that is said to confirm it.
             let checked = checkedAt
@@ -106,8 +113,13 @@ extension LiveFrameSource {
                 if let result, checked > result.capturedAt, !now.differsMaterially(from: result) { return now }
                 if result.map(now.differsMaterially(from:)) ?? true { result = click.shows(in: now) ? now : nil }
             }
+            if !requested, nowMs() >= time + 35, let surface = latest?.geometry, surface.applicationPID != nil {
+                requested = true
+                (self as? LiveScreen)?.requestRefresh(for: surface)
+            }
             do { try await Task.sleep(nanoseconds: 5_000_000) } catch { return nil }
         }
+        if latest?.geometry.applicationPID != nil, checkedAt < time { return nil }
         return latest
     }
 
@@ -176,7 +188,7 @@ struct FocusReturn {
     }
 }
 
-/// Main display at up to 30 frames a second, so the result of a click is seen soon after it is drawn. Captured at native
+/// The chosen surface at up to 30 frames a second, so the result of a click is seen soon after it is drawn. Captured at native
 /// size and scaled to a long edge of 1280, without the pointer or Glance's own windows.
 public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -185,6 +197,9 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
     private var nextID = 0
     /// The running capture. Whatever another one still delivers is not the screen of this session.
     private var source: AnyObject?
+    typealias Refresh = (@escaping (CVPixelBuffer?) -> Void) -> Void
+    private var refresh: Refresh?
+    private let samples = DispatchQueue(label: "skysteer.live.screen", qos: .userInteractive)
     /// Set for good when the capture fails or is stopped.
     private var ended = false
     private var geometry = LiveGeometry(display: .zero, pixels: .zero)
@@ -199,15 +214,36 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
     public var latest: LiveFrame? { lock.withLock { newest } }
     public var checkedAt: Double { lock.withLock { checked } }
 
-    public func start(longEdge: CGFloat = 1280, fps: Int32 = 30, observe: Bool = false) async throws {
+    public func start(longEdge: CGFloat = 1280, fps: Int32 = 30, observe: Bool = false,
+                      application: NSRunningApplication? = nil, displayID: CGDirectDisplayID? = nil) async throws {
         observes = observe
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
+        let selected = displayID ?? CGMainDisplayID()
+        guard (displayID == nil) == (application == nil),
+              let display = content.displays.first(where: { $0.displayID == selected }) else {
             throw Rejection.displayChanged
         }
-        geometry = LiveGeometry(display: CGDisplayBounds(display.displayID), longEdge: longEdge)
-        let own = content.applications.filter { $0.processID == getpid() }
-        let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+        geometry = LiveGeometry(display: CGDisplayBounds(display.displayID), longEdge: longEdge,
+                                applicationPID: application?.processIdentifier)
+        let filter: SCContentFilter
+        if let application {
+            let pid = application.processIdentifier
+            guard selected != CGMainDisplayID(), CGDisplayIsActive(selected) != 0,
+                  CGDisplayIsInMirrorSet(selected) == 0 else { throw Rejection.displayChanged }
+            guard !application.isTerminated, !application.isHidden, pid > 0, pid != getpid(),
+                  let app = content.applications.first(where: { $0.processID == pid }),
+                  content.windows.contains(where: { $0.owningApplication?.processID == pid && $0.isOnScreen &&
+                      $0.windowLayer == 0 && $0.frame.intersects(geometry.display) }) else { throw Rejection.unknownTarget }
+            guard !LiveHardLines.isBlocked(bundleID: app.bundleIdentifier) else { throw Rejection.blockedApp }
+            // An application filter includes future popup windows and keeps
+            // the same global coordinate system as the display. Never widen
+            // this to desktop capture on failure.
+            filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+            if #available(macOS 14.2, *) { filter.includeMenuBar = false }
+        } else {
+            let own = content.applications.filter { $0.processID == getpid() }
+            filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+        }
         let configuration = SCStreamConfiguration()
         let native = Self.nativeSize(points: geometry.display.size, scale: CGFloat(filter.pointPixelScale))
         configuration.width = Int(native.width)
@@ -219,10 +255,26 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
         // The stream draws into this many buffers: those we hold, the one being scaled, and two for it to go on with.
         configuration.queueDepth = OriginalStore.limit + 3
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-        try stream.addStreamOutput(self, type: .screen,
-                                   sampleHandlerQueue: DispatchQueue(label: "skysteer.live.screen", qos: .userInteractive))
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: samples)
+        let refresh: Refresh?
+        if let application, let displayID {
+            let bounds = geometry.display, width = configuration.width, height = configuration.height
+            refresh = { complete in
+                guard !application.isTerminated, !application.isHidden,
+                      CGDisplayIsActive(displayID) != 0, CGDisplayBounds(displayID) == bounds else { return }
+                // Some quiet app-filtered streams stop emitting even idle frames.
+                // Reuse the exact inclusion filter. A failed request proves nothing.
+                SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: configuration) { sample, error in
+                    guard error == nil, let buffer = sample?.imageBuffer,
+                          CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+                          CVPixelBufferGetWidth(buffer) == width,
+                          CVPixelBufferGetHeight(buffer) == height else { return }
+                    complete(buffer)
+                }
+            }
+        } else { refresh = nil }
         // Known before it runs, so also a failure during the start is noticed.
-        guard begin(stream) else { throw Rejection.streamStalled }
+        guard begin(stream, refresh: refresh) else { throw Rejection.streamStalled }
         try await stream.startCapture()
         let deadline = nowMs() + 3000
         while latest == nil, nowMs() < deadline, !hasEnded { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -234,11 +286,31 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
 
     private var hasEnded: Bool { lock.withLock { ended } }
 
-    func begin(_ source: AnyObject) -> Bool {
+    func begin(_ source: AnyObject, refresh: Refresh? = nil) -> Bool {
         lock.withLock {
             guard !ended else { return false }
             self.source = source
+            self.refresh = refresh
             return true
+        }
+    }
+
+    /// A real sample, never an artificial advance of the freshness clock.
+    /// Serialize it with the stream and drop it if normal capture got there first.
+    func requestRefresh(for surface: LiveGeometry) {
+        guard surface.applicationPID != nil, let (fetch, source) = lock.withLock({ () -> (Refresh, AnyObject)? in
+            guard !ended, newest?.geometry == surface, let source, let refresh else { return nil }
+            return (refresh, source)
+        }) else { return }
+        let start = nowMs()
+        fetch { [weak self, weak source] buffer in
+            guard let self, let buffer else { return }
+            samples.async { [weak self, weak source] in
+                guard let self, let source, self.lock.withLock({
+                    !self.ended && self.source === source && self.checked < start && self.newest?.geometry == surface
+                }) else { return }
+                self.accept(buffer, geometry: surface, capturedAt: start, from: source)
+            }
         }
     }
 
@@ -249,6 +321,7 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
 
     /// Under the lock: from here on there is no picture, and none can come in.
     private func end() -> AnyObject? {
+        refresh = nil
         defer { (source, newest, checked, ended) = (nil, nil, 0, true) }
         originals.releaseAll()
         return source
@@ -279,7 +352,12 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
 
     /// Makes `buffer` the newest frame, unless `source` is no longer the running stream. Tests have no stream: nil.
     func accept(_ buffer: CVPixelBuffer, geometry: LiveGeometry, capturedAt: Double, from source: AnyObject?) {
-        let next = lock.withLock { !ended && self.source === source ? nextID + 1 : nil }
+        let next = lock.withLock { () -> Int? in
+            guard !ended, self.source === source else { return nil }
+            // The stream can deliver a buffered frame after a newer one-shot capture.
+            if geometry.applicationPID != nil, let newest, capturedAt < newest.capturedAt { return nil }
+            return nextID + 1
+        }
         guard let next, let frame = scaler.frame(id: next, from: buffer, geometry: geometry, capturedAt: capturedAt) else { return }
         if observes { scene.see(frame) }
         // `newest` is replaced first, so a frame nobody else refers to gives its original back before any are counted.

@@ -182,6 +182,88 @@ final class DetailTests: XCTestCase {
         XCTAssertEqual(failures.count, 0)
     }
 
+    func testQuietIndependentMenuRequiresOneFreshFilteredSample() async throws {
+        let screen = LiveScreen(onFailure: { XCTFail() }), source = NSObject(), calls = Counter()
+        let buffer = try capture(200, 120) { _, _ in Self.white }
+        let surface = LiveGeometry(display: CGRect(x: 900, y: -120, width: 200, height: 120), longEdge: 1280, applicationPID: 42)
+        XCTAssertTrue(screen.begin(source, refresh: { complete in
+            _ = calls.next()
+            complete(buffer)
+        }))
+        screen.accept(buffer, geometry: surface, capturedAt: 1, from: source)
+        let frame = try XCTUnwrap(screen.latest)
+        let transition = try XCTUnwrap(MenuTransition(step: Step(line: "menu 60 35 hover"),
+            native: false, live: true, holding: false, before: frame, input: nowMs() - 470, pid: 42))
+        let ready = await transition.observe(screen, valid: { true })
+        XCTAssertEqual(ready?.id, 2)
+        XCTAssertEqual(ready?.geometry, surface)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertGreaterThan(screen.checkedAt, transition.input)
+        screen.accept(buffer, geometry: surface, capturedAt: 2, from: source)
+        XCTAssertEqual(screen.latest?.id, ready?.id, "a buffered frame cannot replace the fresh menu")
+        XCTAssertEqual(screen.checkedAt, ready?.capturedAt)
+        await screen.stop()
+    }
+
+    func testRefreshCannotCrossSurfacesReplaceANewerFrameOrReviveAStoppedCapture() async throws {
+        let screen = LiveScreen(onFailure: { XCTFail() }), source = NSObject()
+        var completions: [(CVPixelBuffer?) -> Void] = []
+        let bounds = CGRect(x: 900, y: -120, width: 200, height: 120)
+        let surface = LiveGeometry(display: bounds, longEdge: 1280, applicationPID: 42)
+        let buffer = try capture(200, 120) { _, _ in Self.white }
+        XCTAssertTrue(screen.begin(source, refresh: { completions.append($0) }))
+        screen.accept(buffer, geometry: surface, capturedAt: 1, from: source)
+        screen.requestRefresh(for: LiveGeometry(display: bounds, longEdge: 1280))
+        screen.requestRefresh(for: LiveGeometry(display: bounds, longEdge: 1280, applicationPID: 43))
+        XCTAssertTrue(completions.isEmpty)
+        screen.requestRefresh(for: surface)
+        screen.confirm(from: source)
+        let newer = screen.checkedAt
+        try XCTUnwrap(completions.first)(buffer)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(screen.checkedAt, newer)
+        XCTAssertEqual(screen.latest?.id, 1)
+        screen.requestRefresh(for: surface)
+        XCTAssertEqual(completions.count, 2)
+        await screen.stop()
+        try XCTUnwrap(completions.last)(buffer)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertNil(screen.latest)
+        XCTAssertEqual(screen.checkedAt, 0)
+    }
+
+    @MainActor func testQuietAppRefreshesBeforeMatchingANamedMenuAndConfirmingAField() async throws {
+        let screen = LiveScreen(onFailure: { XCTFail() }), source = NSObject(), calls = Counter()
+        let desktop = FakeDesktop()
+        desktop.matches = [CGPoint(x: 65, y: 45)]
+        desktop.targets = [known("Open", role: "AXMenuItem")]
+        desktop.pointerWindowID = 4
+        desktop.windowList.insert(WindowStamp(id: 4, pid: 42, bounds: desktop.displayRect,
+                                              isOwn: false, layer: 101), at: 0)
+        let surface = LiveGeometry(display: desktop.displayRect, longEdge: 1280, applicationPID: 42)
+        let buffer = try capture(200, 120) { _, _ in Self.white }
+        XCTAssertTrue(screen.begin(source, refresh: { complete in
+            _ = calls.next()
+            complete(buffer)
+        }))
+        screen.accept(buffer, geometry: surface, capturedAt: 1, from: source)
+        let unscoped = await LiveBrain.resolve(.click("Open"), frames: screen, desktop: desktop, expectedPID: 42,
+                                               geometry: surface, earliest: nil, valid: { true }, timeout: 100)
+        guard case .unavailable = unscoped else { return XCTFail("A desktop cannot act on a filtered capture") }
+        XCTAssertEqual(calls.count, 0)
+        desktop.applicationPID = 42
+        let menu = await LiveBrain.resolve(.click("Open"), frames: screen, desktop: desktop, expectedPID: 42,
+                                           geometry: surface, earliest: nil, valid: { true }, timeout: 650)
+        guard case .click(let click) = menu else { return XCTFail("Expected a fresh reading of the menu") }
+        XCTAssertEqual(click.frame.id, 2)
+        XCTAssertEqual(calls.count, 1)
+        let field = await LiveBrain.resolve(.field, frames: screen, desktop: desktop, expectedPID: 42,
+                                            geometry: surface, earliest: nowMs(), valid: { true }, timeout: 650)
+        guard case .field = field else { return XCTFail("Field needs a second check after input") }
+        XCTAssertEqual(calls.count, 3)
+        await screen.stop()
+    }
+
     // MARK: The 1280 image
 
     func testTheFrameStillDescribesThe1280Image() throws {

@@ -4,6 +4,10 @@ import XCTest
 
 @MainActor final class GlanceRoutingTests: XCTestCase {
     private final class Sink: PreparedInputSink, @unchecked Sendable {
+        let applicationPID: Int32?
+        var focus: ApplicationFocus?
+        @MainActor func prepareFocus() throws -> ApplicationFocus? { focus }
+        init(_ applicationPID: Int32? = nil) { self.applicationPID = applicationPID }
         private let lock = NSLock()
         private var sent: [PointerDestination?] = []
         private var recorded: [InputAction] = []
@@ -92,16 +96,27 @@ import XCTest
     }
 
     func testStreamedSelectionsCanReopenTheSameMenuAfterProgress() async throws {
-        let sink = Sink(), desktop = FakeDesktop(), calls = Counter(), events = Collector()
+        try await streamedSelections(independent: false)
+    }
+
+    func testIndependentStreamUsesNewImagesAndAppWindowsEvenWithDesktopAlignmentEnabled() async throws {
+        try await streamedSelections(independent: true)
+    }
+
+    private func streamedSelections(independent: Bool) async throws {
+        let pid: Int32? = independent ? 42 : nil
+        let sink = Sink(pid), desktop = FakeDesktop(), calls = Counter(), events = Collector()
+        desktop.applicationPID = pid
         let document = try XCTUnwrap(desktop.windowList.first)
         let overlay = WindowStamp(id: 9, pid: 90, bounds: document.bounds, isOwn: false, layer: 30)
         let popup = WindowStamp(id: 3, pid: document.pid, bounds: CGRect(x: 48, y: 20, width: 140, height: 92),
                                 isOwn: false, layer: 8)
-        desktop.windowList = [overlay, document]
-        desktop.pointerWindowID = document.id
+        let overlays = independent ? [] : [overlay]
+        desktop.windowList = overlays + [document]
+        desktop.pointerWindowID = independent ? overlay.id : document.id
         desktop.targets = Array(repeating: LiveTarget(), count: 6)
         let signature = [UInt8](repeating: 80, count: Signature.columns * Signature.rows)
-        let frames = FakeFrames(makeFrame(id: 1, signature: signature))
+        let frames = FakeFrames(makeFrame(id: 1, signature: signature, applicationPID: pid))
         var options = LiveOptions()
         options.liveMode = true
         options.alignMenuPointer = true
@@ -114,13 +129,16 @@ import XCTest
             let count = sink.actions.count
             // The first menu is drawn in the document. The second has a separate popup.
             let floating = count == 4 || count == 5
-            desktop.windowList = floating ? [overlay, popup, document] : [overlay, document]
-            desktop.pointerWindowID = floating ? popup.id : document.id
+            desktop.windowList = overlays + (floating ? [popup, document] : [document])
+            desktop.pointerWindowID = independent ? overlay.id : (floating ? popup.id : document.id)
             let shade = UInt8(80 + 16 * count)
-            let next = makeFrame(id: count + 1, fill: shade, signature: signature.map { _ in shade })
+            let next = makeFrame(id: count + 1, fill: shade, signature: signature.map { _ in shade }, applicationPID: pid)
             frames.latest = LiveFrame(id: next.id, jpeg: next.jpeg, geometry: next.geometry, capturedAt: nowMs(),
                                       signature: next.signature, pixels: next.pixels, width: next.width, height: next.height)
-        }, reader: { _, _, first, line in
+        }, reader: { request, _, first, line in
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            XCTAssertEqual(body.contains("Independent control."), independent)
+            XCTAssertEqual(body.contains("In front: com.example.editor"), !independent)
             first()
             let index = calls.next() - 1
             line(index < replies.count ? replies[index] : "done")
@@ -130,12 +148,211 @@ import XCTest
         let finished = await waitUntil(5) { !brain.isTaskOpen }
         brain.shutdown()
         XCTAssertTrue(finished && events.saidDone())
+        let visiblePoints = events.events.filter { $0.kind == .command }.compactMap(\.point)
+        XCTAssertEqual(visiblePoints.count, independent ? 0 : 6)
         XCTAssertEqual(events.events.filter { $0.kind == .request }.compactMap(\.frameID), Array(1...7))
         XCTAssertEqual(sink.destinations.map { $0?.window }, [1, 1, 1, 1, 3, 3])
-        XCTAssertTrue(sink.destinations.allSatisfy { $0?.alignCursor == true })
+        XCTAssertTrue(sink.destinations.allSatisfy { $0?.alignCursor == !independent && $0?.pid == 42 })
         XCTAssertEqual(sink.actions, [.click(CGPoint(x: 50, y: 10), count: 1), .move(CGPoint(x: 65, y: 34)),
                                       .click(CGPoint(x: 145, y: 62), count: 1), .click(CGPoint(x: 50, y: 10), count: 1),
                                       .move(CGPoint(x: 65, y: 34)), .click(CGPoint(x: 145, y: 88), count: 1)])
+    }
+
+    func testAppLocalFocusEndsAfterFinishEscapeAndSessionClosure() throws {
+        let sink = Sink(42), entered = Counter(), left = Counter(), gate = LiveGate()
+        sink.focus = ApplicationFocus(enter: { _ = entered.next() }, leave: { _ = left.next() })
+        XCTAssertThrowsError(try gate.focusApplication(run: gate.ticket, sink: sink))
+        for i in 1...3 {
+            let task = gate.advance()
+            XCTAssertTrue(gate.accept(task))
+            XCTAssertTrue(try gate.focusApplication(run: task, sink: sink))
+            XCTAssertFalse(try gate.focusApplication(run: task, sink: sink))
+            XCTAssertEqual(entered.count, i)
+            XCTAssertEqual(left.count, i - 1)
+            switch i {
+            case 1: gate.finish(task)
+            case 2: XCTAssertNotNil(gate.takeOver(escape: true))
+            default: gate.close()
+            }
+            gate.finish(task)
+            XCTAssertEqual(left.count, i)
+            XCTAssertThrowsError(try gate.focusApplication(run: task, sink: sink))
+        }
+        XCTAssertEqual(entered.count, 3)
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testBackgroundFocusPreparationCannotOutrunACorrectionOrSpeech() throws {
+        let sink = Sink(42), gate = LiveGate()
+        let ticket = gate.ticket
+        XCTAssertTrue(gate.accept(ticket))
+        let held = gate.advance(held: true)
+        sink.focus = ApplicationFocus(enter: { XCTFail("Focus changed during speech") }, leave: { XCTFail() })
+        XCTAssertThrowsError(try gate.focusApplication(run: ticket, sink: sink))
+        XCTAssertThrowsError(try gate.focusApplication(run: held, sink: sink))
+        gate.close()
+    }
+
+    func testIndependentInputRequiresMatchingCaptureTargetAndSink() async throws {
+        let frame = makeFrame(id: 1, applicationPID: 42)
+        let desktop = FakeDesktop(), gate = LiveGate()
+        desktop.applicationPID = 42
+        let frames = FakeFrames(frame)
+        let context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList, front: 42)
+        let click = try Step(line: "menu 60 30 click"), key = try Step(line: "key return")
+        for incompatible in [Sink(), Sink(77)] {
+            let executor = Executor(sink: incompatible, gate: gate, desktop: desktop, frames: frames)
+            for step in [click, key] {
+                let outcome = await executor.perform(step, context)
+                guard case .refused(_, _, .windowChanged, _) = outcome else { return XCTFail() }
+            }
+            XCTAssertTrue(incompatible.actions.isEmpty)
+        }
+        let sink = Sink(42), executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames)
+        frames.latest = makeFrame(id: 2)
+        for step in [click, key] {
+            let outcome = await executor.perform(step, context)
+            guard case .refused(_, _, .windowChanged, _) = outcome else { return XCTFail() }
+        }
+        frames.latest = frame
+        desktop.onTarget = { desktop.front = nil }
+        let gone = await executor.perform(click, context)
+        guard case .refused(_, _, .windowChanged, _) = gone else { return XCTFail() }
+        desktop.onTarget = nil
+        desktop.front = (42, "com.apple.passwords")
+        let blocked = await executor.perform(key, context)
+        guard case .refused(_, _, .blockedApp, _) = blocked else { return XCTFail() }
+        desktop.front = (42, "com.example.editor")
+        desktop.secureInput = true
+        let secure = await executor.perform(click, context)
+        guard case .refused(_, _, .secureField, _) = secure else { return XCTFail() }
+        desktop.secureInput = false
+        desktop.focused = known("", isPassword: true)
+        let password = await executor.perform(key, context)
+        guard case .refused(_, _, .secureField, _) = password else { return XCTFail() }
+        desktop.focused = known("", pid: 77)
+        let wrong = await executor.perform(key, context)
+        guard case .refused(_, _, .focusChanged, _) = wrong else { return XCTFail() }
+        desktop.focused = known("", role: "AXTextField")
+        desktop.focusedWindowFrame = desktop.displayRect.offsetBy(dx: -200, dy: 0)
+        let otherScreen = await executor.perform(key, context)
+        guard case .refused(_, _, .focusChanged, _) = otherScreen else { return XCTFail() }
+        XCTAssertTrue(sink.actions.isEmpty)
+        desktop.focusedWindowFrame = desktop.displayRect
+        let inScope = await executor.perform(key, context)
+        XCTAssertTrue(inScope.ran)
+    }
+
+    func testIndependentInputRejectsBlankSpaceAndForeignElements() async throws {
+        let frame = makeFrame(id: 1, applicationPID: 42)
+        let desktop = FakeDesktop(), gate = LiveGate(), sink = Sink(42)
+        desktop.applicationPID = 42
+        desktop.windowList = [WindowStamp(id: 10, pid: 42, bounds: CGRect(x: 20, y: 20, width: 120, height: 80), isOwn: false)]
+        let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame))
+        let context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList, front: 42)
+        desktop.targets = [LiveTarget(), known("Other", pid: 77), known("", isPassword: true)]
+        for command in ["menu 10 10 click", "menu 40 30 hover", "menu 50 30 click"] {
+            let outcome = await executor.perform(try Step(line: command), context)
+            XCTAssertFalse(outcome.ran)
+        }
+        XCTAssertTrue(sink.actions.isEmpty)
+        desktop.focused = known("", role: "AXTextField")
+        let result = await executor.perform(try Step(line: "type abc"), context)
+        XCTAssertTrue(result.ran)
+        XCTAssertEqual(sink.actions, [.text("abc")])
+    }
+
+    func testIndependentSessionNeverSendsAnUnfilteredScreenToTheReader() async {
+        let desktop = FakeDesktop(), calls = Counter(), sink = Sink(42)
+        desktop.applicationPID = 42
+        let brain = LiveBrain(options: LiveOptions(), key: "offline", frames: FakeFrames(makeFrame(id: 1)),
+                              desktop: desktop, sink: sink, log: nil, onEvent: { _ in },
+                              reader: { _, _, first, line in _ = calls.next(); first(); line("done") })
+        brain.start()
+        brain.submit("Inspect the window.")
+        let ended = await waitUntil { !brain.isTaskOpen }
+        brain.shutdown()
+        XCTAssertTrue(ended)
+        XCTAssertEqual(calls.count, 0)
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testIndependentSessionCannotReuseAPictureFromBeforeLocalFocus() async {
+        final class Frozen: LiveFrameSource {
+            let latest: LiveFrame? = makeFrame(id: 1, applicationPID: 42)
+            var checkedAt: Double { latest?.capturedAt ?? 0 }
+        }
+        let desktop = FakeDesktop(), events = Collector(), sink = Sink(42)
+        let entered = Counter(), left = Counter(), calls = Counter()
+        desktop.applicationPID = 42
+        sink.focus = ApplicationFocus(enter: { _ = entered.next() }, leave: { _ = left.next() })
+        let brain = LiveBrain(options: LiveOptions(), key: "offline", frames: Frozen(),
+                              desktop: desktop, sink: sink, log: nil, onEvent: { events.add($0) },
+                              reader: { _, _, first, line in _ = calls.next(); first(); line("done") })
+        brain.start()
+        brain.submit("Inspect the menu.")
+        let ended = await waitUntil { !brain.isTaskOpen }
+        brain.shutdown()
+        XCTAssertTrue(ended)
+        XCTAssertEqual(entered.count, 1)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertEqual(calls.count, 0)
+        XCTAssertTrue(events.events.contains { $0.reason == .streamStalled })
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testLostIndependentPopupDropsItsChildAndRequestsAFreshLook() async throws {
+        let sink = Sink(42), desktop = FakeDesktop(), calls = Counter(), events = Collector()
+        desktop.applicationPID = 42
+        let document = try XCTUnwrap(desktop.windowList.first)
+        let popup = WindowStamp(id: 5, pid: 42, bounds: CGRect(x: 40, y: 20, width: 90, height: 80),
+                                isOwn: false, layer: 101)
+        desktop.windowList = [popup, document]
+        desktop.targets = [LiveTarget()]
+        let signature = [UInt8](repeating: 80, count: Signature.rows * Signature.columns)
+        let frames = FakeFrames(makeFrame(id: 1, signature: signature, applicationPID: 42))
+        var options = LiveOptions()
+        options.liveMode = true
+        let brain = LiveBrain(options: options, key: "offline", frames: frames, desktop: desktop, sink: sink,
+                              log: nil, onEvent: { event in
+            events.add(event)
+            if event.kind == .posted {
+                desktop.windowList = [document]
+                frames.latest = makeFrame(id: 2, signature: signature, applicationPID: 42)
+            }
+        }, reader: { request, _, first, line in
+            first()
+            if calls.next() == 1 {
+                line("menu 65 45 hover")
+                line("menu 150 65 click")
+            } else {
+                let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                XCTAssertTrue(body.contains("Discard the old row coordinates"))
+                line("done")
+            }
+        })
+        brain.start()
+        brain.submit("Use the menu.")
+        let finished = await waitUntil { !brain.isTaskOpen }
+        brain.shutdown()
+        XCTAssertTrue(finished)
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(sink.actions, [.move(CGPoint(x: 65, y: 45))])
+        XCTAssertEqual(sink.destinations.compactMap { $0?.window }, [popup.id])
+    }
+
+    func testIndependentMenuRetryCannotChangeToDestructiveGesture() async throws {
+        let sink = Sink(42), desktop = FakeDesktop(), gate = LiveGate()
+        desktop.applicationPID = 42
+        let frame = makeFrame(id: 1, applicationPID: 42)
+        let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame))
+        let context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList,
+                                  front: 42, retryingMenu: true)
+        for line in ["hold 70 35", "drag 70 35 80 45", "click 70 35 double"] {
+            let outcome = await executor.perform(try Step(line: line), context)
+            guard case .refused(_, _, .windowChanged, _) = outcome else { return XCTFail() }
+        }
+        XCTAssertTrue(sink.actions.isEmpty)
     }
 
     func testPopupAppearingDuringAccessibilityLookupNeverReceivesTheOldClick() async throws {

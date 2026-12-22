@@ -221,7 +221,8 @@ enum VoiceNavigation: Equatable {
     }
 
     private func safe() -> Bool {
-        guard let front = desktop.frontApp(), front.pid != getpid(), !desktop.ownsKeyboard,
+        guard let frame = frames.latest, (try? desktop.checkSurface(frame, sink: sink)) != nil,
+              let front = desktop.frontApp(), front.pid != getpid(), !desktop.ownsKeyboard,
               !LiveHardLines.isBlocked(bundleID: front.bundleID), !desktop.secureInput,
               desktop.focus().isPassword != true else { return false }
         do { try (sink as? PreparedInputSink)?.checkListening(); return true } catch { return false }
@@ -256,7 +257,7 @@ enum VoiceNavigation: Equatable {
             let step: Step
             switch action {
             case .site(let address):
-                guard let url = URL(string: address) else { return }
+                guard desktop.applicationPID == nil, let url = URL(string: address) else { return }
                 do {
                     try await desktop.openSite(url, browser: browser) { launch in
                         try gate.start(run: run, sink: sink, revision: version, launch)

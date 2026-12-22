@@ -40,7 +40,8 @@ extension LiveFrame {
         let pixels = CGSize(width: (size.width * ratio).rounded(), height: (size.height * ratio).rounded())
         guard let data = OriginalBuffer.context.screenJPEG(image.scaled(to: pixels), quality: 0.58),
               data.count < jpeg.count else { return self }
-        return LiveFrame(id: id, jpeg: data, geometry: LiveGeometry(display: geometry.display, pixels: pixels),
+        return LiveFrame(id: id, jpeg: data, geometry: LiveGeometry(display: geometry.display, pixels: pixels,
+                                                                 applicationPID: geometry.applicationPID),
                          capturedAt: capturedAt, signature: signature)
     }
 
