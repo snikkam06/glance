@@ -109,10 +109,12 @@ extension LiveFrameSource {
     /// The newest frame once the screen is known up to `time`. A filtered
     /// capture must confirm freshness even when the app stopped drawing.
     /// A click whose result is already on the screen does not wait for `time`: one check later, if the picture still holds.
-    func settled(at time: Double, after click: ClickResult? = nil, timeout: Double = 600) async -> LiveFrame? {
+    func settled(at time: Double, after click: ClickResult? = nil, timeout: Double = 600,
+                 valid: @Sendable () -> Bool = { true }) async -> LiveFrame? {
         var result: LiveFrame?
         var requested = false
         while checkedAt < time, nowMs() < time + timeout {
+            guard valid() else { return nil }
             // Read in this order, so the picture is never older than the check that is said to confirm it.
             let checked = checkedAt
             if let click, let now = latest {
@@ -131,10 +133,11 @@ extension LiveFrameSource {
 
     /// The newest frame once nothing has moved for `quiet` ms, at most `timeout`. For a switch to another app: its window may fly
     /// in, and a picture of that shows places nothing can be clicked at. Returns nil only when cancelled or no frame ever came.
-    func still(for quiet: Double = 120, timeout: Double = 800) async -> LiveFrame? {
+    func still(for quiet: Double = 120, timeout: Double = 800, valid: @Sendable () -> Bool = { true }) async -> LiveFrame? {
         let start = nowMs()
         var seen = latest, since = start
         while checkedAt < since + quiet, nowMs() < start + timeout {
+            guard valid() else { return nil }
             do { try await Task.sleep(nanoseconds: 5_000_000) } catch { return nil }
             if let now = latest, now.id != seen?.id, seen.map(now.differsMaterially(from:)) ?? true { (seen, since) = (now, nowMs()) }
         }

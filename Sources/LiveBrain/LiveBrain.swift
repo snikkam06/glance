@@ -729,6 +729,9 @@ public struct Sent: Sendable {
                         return
                     }
                 }
+                // A correction may still need evidence of the previous input. A
+                // stopped task must release its wait even if capture has stalled.
+                let active: @Sendable () -> Bool = { [gate, observation] in !gate.wasStopped(since: observation) }
                 // After a switch to another app the picture counts once its window has stopped moving.
                 if let transition = menu, pending.isEmpty {
                     let ticket = run, gate = gate
@@ -739,8 +742,8 @@ public struct Sent: Sendable {
                     frame = await frames.ready(after: input, since: before, settle: options.settle,
                                                switched: executor.hasSwitchedApp(in: turnCount),
                                                valid: { gate.isCurrent(ticket) })
-                } else if !first, executor.hasSwitchedApp(in: turnCount) { frame = await frames.still() }
-                else if let lookAt { frame = await frames.settled(at: lookAt, after: click) }
+                } else if !first, executor.hasSwitchedApp(in: turnCount) { frame = await frames.still(valid: active) }
+                else if let lookAt { frame = await frames.settled(at: lookAt, after: click, valid: active) }
                 else { frame = frames.latest }
                 (liveBefore, livePost) = (nil, nil)
             } while mustHold
@@ -799,9 +802,11 @@ public struct Sent: Sendable {
                     }
                     guard gate.isCurrent(ticket), !stopRequested else { break }
                     if standalone && flight.covers(route) { return conclude(.done(nil)) }
-                    if let post = flight.lastPost, let screen = await frames.settled(at: post + options.settle) {
+                    if let post = flight.lastPost, let screen = await frames.settled(at: post + options.settle,
+                        valid: { [gate] in !gate.wasStopped(since: ticket) }) {
                         current = screen
                     }
+                    guard gate.isCurrent(ticket), !stopRequested else { break }
                     if let observation = flight.suggestion(for: words.text, frame: current) {
                         history.append(["role": "assistant", "content": "Tentative screen observation only, verify against the current image: " + observation])
                     }

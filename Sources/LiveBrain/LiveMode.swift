@@ -122,7 +122,10 @@ extension LiveFrameSource {
                checked > next.capturedAt || state.samples >= 2 { return next }
             if !changed, checked >= fallback { return next }
             if nowMs() >= deadline {
-                if checked < fallback { return await settled(at: fallback) }
+                if checked < fallback {
+                    let result = await settled(at: fallback, valid: valid)
+                    return valid() ? result : latest
+                }
                 return latest
             }
             do { try await Task.sleep(for: .milliseconds(8)) } catch { return nil }

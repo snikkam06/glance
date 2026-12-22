@@ -251,12 +251,13 @@ import Providers
     private let desktop = FakeDesktop(), events = Collector(), server = FakeServer(), metrics = LivePerformance()
 
     private func start(live: Bool = true, key: String = PlanAccess.reference,
+                       frames: FakeFrames = FakeFrames(makeFrame(id: 1)),
                        sink: any InputSink = RecordingSink(), log: LiveRunLog? = nil) -> LiveBrain {
         let server = server
         server.reply = { request, _ in request.answer(["done"]) }
         var options = LiveOptions()
         options.liveMode = live
-        let brain = LiveBrain(options: options, key: key, frames: FakeFrames(makeFrame(id: 1)), desktop: desktop,
+        let brain = LiveBrain(options: options, key: key, frames: frames, desktop: desktop,
                               sink: sink, log: log, onEvent: events.add, reader: { _, _, _, _ in throw Rejection.invalid },
                               connect: { try server.connect() }, performance: metrics)
         brain.start()
@@ -424,6 +425,30 @@ import Providers
         await finish(brain)
         XCTAssertEqual(server.requests.count, 1)
         XCTAssertTrue(desktop.opened.isEmpty && desktop.sites.isEmpty)
+    }
+
+    func testEscapeDoesNotWaitForAStalledPostLaunchCapture() async throws {
+        let frames = FakeFrames(makeFrame(id: 1))
+        let brain = start(frames: frames)
+        defer { brain.shutdown() }
+        desktop.afterOpening = { frames.checkedAt = nowMs() }
+        let ticket = brain.gate.advance(held: true)
+        brain.holdForSpeech(ticket: ticket)
+        let next = try XCTUnwrap(brain.gate.advance(from: ticket, accept: true))
+        brain.hearVoice("Open Notes and compare the documents", ticket: next, original: ticket, enabled: true)
+        let launched = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(launched)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(brain.isTaskOpen)
+        let escape = nowMs()
+        brain.stopTask(.takeoverEscape)
+        await finish(brain)
+        let elapsed = nowMs() - escape
+        print("Synthetic Esc during a stalled capture to task release (ms)", Int(elapsed))
+        XCTAssertLessThan(elapsed, 250, "Esc should release the task without waiting for the capture timeout")
+        XCTAssertTrue(brain.canContinue)
+        XCTAssertTrue(server.requests.isEmpty)
+        XCTAssertEqual(desktop.opened, ["Notes"])
     }
 
     func testPauseDuringActivationAlreadyKnowsAboutTheLaunch() async throws {

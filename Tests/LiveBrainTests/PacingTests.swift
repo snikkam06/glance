@@ -5,7 +5,7 @@ import SkySteerCore
 
 /// How long the brain waits for a new look after a turn: long enough to see what its input did, never twice.
 @MainActor final class PacingTests: XCTestCase {
-    private let options = LiveOptions()
+    private var options = LiveOptions()
     private var interval: Double { 1000 / options.fps }
 
     func testInputGetsItsSettleTimeAndAWaitAddsNone() {
@@ -120,6 +120,30 @@ import SkySteerCore
         XCTAssertEqual(requests.all.count, 1)
         XCTAssertTrue(sink.all.isEmpty)
         XCTAssertEqual(events.events.last?.reason, .takeoverClick)
+    }
+
+    func testStopReleasesAStalledPostClickWait() async throws {
+        try await stopDuringCapture(after: 20)
+    }
+
+    func testStopReleasesTheLiveFallbackAfterTheMotionDeadline() async throws {
+        options.liveMode = true
+        try await stopDuringCapture(after: 310)
+    }
+
+    private func stopDuringCapture(after delay: Int) async throws {
+        screen.stall()
+        let brain = start([["click 100 60"], ["click 100 60"]])
+        defer { brain.shutdown() }
+        let clicked = await waitUntil { !self.sink.all.isEmpty }
+        XCTAssertTrue(clicked)
+        try await Task.sleep(for: .milliseconds(delay))
+        XCTAssertTrue(brain.isTaskOpen)
+        brain.stopTask()
+        let ended = await waitUntil(0.25) { !brain.isTaskOpen }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(requests.all.count, 1)
+        XCTAssertEqual(sink.all.count, 1)
     }
 
     // MARK: A click whose result is already there
