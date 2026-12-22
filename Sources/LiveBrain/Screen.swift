@@ -73,6 +73,12 @@ public struct LiveFrame: Sendable {
 
     /// Six cells is about one small button. A blinking caret or the menu bar clock stays below it.
     public func differsMaterially(from old: LiveFrame) -> Bool { changedCells(since: old) >= 6 }
+
+    /// A capture check after the picture was drawn confirms it stayed on
+    /// screen. Elapsed wall time alone says nothing if the stream stalled.
+    func held(for ms: Double, checkedAt: Double, after: Double?) -> Bool {
+        (after.map { capturedAt > $0 } ?? true) && checkedAt >= capturedAt + ms
+    }
 }
 
 /// A 64 x 40 brightness thumbnail, about 20 image pixels per cell, used only to tell whether the screen changed.

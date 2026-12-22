@@ -162,7 +162,7 @@ public struct Sent: Sendable {
                                            session: defaultSession, onFirst: first, onLine: line)
             }
         }
-        executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames)
+        executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames, liveMode: options.liveMode)
         executor.checkUser = { [weak self] in
             guard let self else { throw CancellationError() }
             if self.stopRequested { throw Refusal(code: "stopped", message: "the user stopped", reason: .cancelled) }

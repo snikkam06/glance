@@ -188,7 +188,10 @@ enum LocalRecognition {
                     if previous == nil || previous!.differsMaterially(from: frame) {
                         previous = frame
                         since = nowMs()
-                    } else if nowMs() - since >= 35 {
+                    }
+                    // A result can settle while the next line streams. Count only
+                    // checks of this exact capture, drawn after the preceding input.
+                    if nowMs() - since >= 35 || frame.held(for: 35, checkedAt: checked, after: earliest) {
                         if scanned == nil || scanned!.id != frame.id {
                             guard desktop.focus().isPassword != true else { return .unavailable }
                             scanned = frame

@@ -405,6 +405,7 @@ struct StepContext {
     let gate: LiveGate
     let desktop: LiveDesktop
     let frames: LiveFrameSource
+    private let liveMode: Bool
     /// Throws when the user stopped, took over, or a newer instruction arrived.
     var checkUser: () throws -> Void = {}
     var speechRevision: Int?
@@ -444,8 +445,8 @@ struct StepContext {
         }
     }
 
-    init(sink: any InputSink, gate: LiveGate, desktop: LiveDesktop, frames: LiveFrameSource) {
-        (self.sink, self.gate, self.desktop, self.frames) = (sink, gate, desktop, frames)
+    init(sink: any InputSink, gate: LiveGate, desktop: LiveDesktop, frames: LiveFrameSource, liveMode: Bool = false) {
+        (self.sink, self.gate, self.desktop, self.frames, self.liveMode) = (sink, gate, desktop, frames, liveMode)
     }
 
     func perform(_ step: Step, _ context: StepContext) async -> Outcome {
@@ -1037,13 +1038,20 @@ struct StepContext {
         var checked = seen.id
         while true {
             try user()
+            let confirmed = frames.checkedAt
             if let latest = frames.latest, latest.id != checked {
                 checked = latest.id
                 if latest.differsMaterially(from: seen) {
-                    let quiet = [32.0, 50, 100, 140][min(earlyWakes, 3)]
-                    let limit = nowMs() + min(quiet * 3, max(0, deadline - nowMs()))
+                    // At 30 Hz, 32 ms can end between two animation frames. Give
+                    // ongoing motion a bounded chance to finish before another
+                    // request, and credit a result already confirmed during inference.
+                    let quiet = [liveMode ? 42.0 : 32.0, 50, 100, 140][min(earlyWakes, 3)]
+                    let budget = liveMode ? max(250, quiet * 3) : quiet * 3
+                    let limit = min(deadline, nowMs() + budget)
+                    let settled = liveMode && latest.geometry == seen.geometry &&
+                        latest.held(for: quiet, checkedAt: confirmed, after: seen.capturedAt)
                     var last = latest, since = nowMs()
-                    while nowMs() < limit, nowMs() - since < quiet {
+                    while !settled, nowMs() < limit, nowMs() - since < quiet {
                         try await Task.sleep(for: .milliseconds(8))
                         try user()
                         if let next = frames.latest, next.id != last.id, next.differsMaterially(from: last) {

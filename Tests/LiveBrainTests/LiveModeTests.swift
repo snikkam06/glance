@@ -112,6 +112,38 @@ import SkySteerCore
         guard case .ready = match else { return XCTFail("The confirmed label should be observed") }
     }
 
+    func testOnlyConfirmedTimeOnANewCaptureCountsAsAlreadySettled() {
+        let frame = makeFrame(id: 100, signature: calm)
+        XCTAssertFalse(frame.held(for: 35, checkedAt: 100, after: nil), "A stalled capture has no later check")
+        XCTAssertFalse(frame.held(for: 35, checkedAt: 134, after: 99))
+        XCTAssertTrue(frame.held(for: 35, checkedAt: 135, after: 99))
+        XCTAssertFalse(frame.held(for: 35, checkedAt: 200, after: 100), "The capture must postdate input")
+        XCTAssertFalse(frame.held(for: 35, checkedAt: 200, after: 120))
+    }
+
+    func testAnAlreadySettledChangeStillDropsTheOldPlan() async throws {
+        let frames = FakeFrames(makeFrame(id: 1, signature: calm))
+        let changed = makeFrame(id: 2, signature: Array(repeating: 200, count: calm.count))
+        let server = FakeServer()
+        server.reply = { request, _ in
+            if request.number == 1 {
+                frames.latest = changed
+                request.answer(["wait 1500", "click 100 60"])
+            } else { request.answer(["done"]) }
+        }
+        var options = LiveOptions()
+        options.liveMode = true
+        let brain = LiveBrain(options: options, key: PlanAccess.reference, frames: frames, desktop: desktop,
+                              sink: sink, log: nil, onEvent: events.add, reader: { _, _, _, _ in throw Rejection.invalid },
+                              connect: { try server.connect() })
+        brain.start()
+        brain.submit("Wait for the change")
+        await finish(brain)
+        XCTAssertEqual(events.events.filter { $0.kind == .request }.map(\.frameID), [1, 2])
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(server.requests.last).text.contains("lines after it did not run"))
+    }
+
     func testCorrectionDuringRecognitionDropsMatch() async {
         let gate = LiveGate(), ticket = gate.ticket
         desktop.onRecognition = { gate.advance() }
