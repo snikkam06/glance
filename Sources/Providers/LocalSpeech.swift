@@ -40,6 +40,25 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
         return request
     }
 
+    /// Count quiet samples even while the first on-device hypothesis is in
+    /// flight. Only recognized speech can end a turn. Forget a burst that was
+    /// followed by a whole pause with no words, so idle time cannot end the next one.
+    struct HandsFreePause {
+        private static let required = Int(Microphone.sampleRate * 0.6)
+        private var quiet: Int?
+
+        mutating func shouldCommit(_ samples: UnsafeBufferPointer<Int16>, started: Bool) -> Bool {
+            if let last = samples.lastIndex(where: { abs(Int($0)) > 550 }) {
+                quiet = samples.count - last - 1
+            } else if started || quiet != nil {
+                quiet = (quiet ?? 0) + samples.count
+            }
+            guard let quiet, quiet >= Self.required else { return false }
+            self.quiet = nil
+            return started
+        }
+    }
+
     private actor Engine {
         let recognizer: SFSpeechRecognizer
         let output: AsyncStream<String>.Continuation
@@ -50,7 +69,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
         var tasks: [String: SFSpeechRecognitionTask] = [:]
         var request: SFSpeechAudioBufferRecognitionRequest?
         var started = false
-        var silence = 0
+        var pause = HandsFreePause()
         var earlyFinal = false
         var lastPartial = ""
 
@@ -91,12 +110,8 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
             if active == nil { begin(id ?? UUID().uuidString) }
             request?.append(buffer)
-            if handsFree && started {
-                let loud = UnsafeBufferPointer(start: samples, count: data.count / 2).contains {
-                    abs(Int($0)) > 550
-                }
-                silence = loud ? 0 : silence + data.count / 2
-                if silence >= 14400 { commit() }
+            if handsFree, pause.shouldCommit(UnsafeBufferPointer(start: samples, count: data.count / 2), started: started) {
+                commit()
             }
         }
 
@@ -161,7 +176,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             request = nil
             active = nil
             started = false
-            silence = 0
+            pause = HandsFreePause()
             earlyFinal = false
             lastPartial = ""
         }
