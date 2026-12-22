@@ -215,8 +215,7 @@ enum VoiceNavigation: Equatable {
                     try? await Task.sleep(for: .milliseconds(12))
                 }
             }
-            guard valid(ticket, revision), safe(), let frame = frames.latest,
-                  nowMs() - frames.checkedAt < 650 else { return }
+            guard valid(ticket, revision), let frame = safeFrame() else { return }
             requests += 1
             planned = words
             let done = sent.map(\.description).joined(separator: ", ")
@@ -250,12 +249,13 @@ enum VoiceNavigation: Equatable {
         !Task.isCancelled && (version.map { gate.currentSpeech(run, $0) } ?? (gate.isCurrent(run) && !gate.isSpeaking))
     }
 
-    private func safe() -> Bool {
-        guard let frame = frames.latest, (try? desktop.checkSurface(frame, sink: sink)) != nil,
+    private func safeFrame() -> LiveFrame? {
+        guard nowMs() - frames.checkedAt < 650, let frame = frames.latest,
+              (try? desktop.checkSurface(frame, sink: sink)) != nil,
               let front = desktop.frontApp(), front.pid != getpid(), !desktop.ownsKeyboard,
               !LiveHardLines.isBlocked(bundleID: front.bundleID), !desktop.secureInput,
-              desktop.focus().isPassword != true else { return false }
-        do { try (sink as? PreparedInputSink)?.checkListening(); return true } catch { return false }
+              desktop.focus().isPassword != true else { return nil }
+        do { try (sink as? PreparedInputSink)?.checkListening(); return frame } catch { return nil }
     }
 
     /// The task opens at the final transcript. Attach earlier receipts to
@@ -288,14 +288,15 @@ enum VoiceNavigation: Equatable {
                 if remaining > 0 { try? await Task.sleep(for: .milliseconds(remaining)) }
                 guard valid(run, version) else { return }
             }
-            guard receipts.count < 6, safe(), let frame = frames.latest, nowMs() - frames.checkedAt < 650 else { return }
+            guard receipts.count < 6, var frame = safeFrame() else { return }
             if index > 0, let browser, desktop.frontApp()?.bundleID != browser {
                 // A recognition update can arrive while the requested browser is still launching.
                 for _ in 0..<75 where desktop.frontApp()?.bundleID != browser {
                     guard valid(run, version) else { return }
                     try? await Task.sleep(for: .milliseconds(12))
                 }
-                guard valid(run, version), desktop.frontApp()?.bundleID == browser, safe() else { return }
+                guard valid(run, version), desktop.frontApp()?.bundleID == browser, let current = safeFrame() else { return }
+                frame = current
             }
             let step: Step
             switch action {
@@ -303,6 +304,8 @@ enum VoiceNavigation: Equatable {
                 guard desktop.applicationPID == nil, let url = URL(string: address) else { return }
                 do {
                     try await desktop.openSite(url, browser: browser) { launch in
+                        guard valid(run, version), safeFrame() != nil,
+                              browser == nil || desktop.frontApp()?.bundleID == browser else { throw Rejection.superseded }
                         try gate.start(run: run, sink: sink, revision: version, launch)
                         record(action, at: index, time: nowMs())
                     }
@@ -324,7 +327,7 @@ enum VoiceNavigation: Equatable {
             executor.speechRevision = version
             executor.didPost = { [weak self] time in self?.record(action, at: index, time: time) }
             executor.checkUser = { [weak self] in
-                guard let self, valid(run, version), safe() else { throw Rejection.superseded }
+                guard let self, valid(run, version), safeFrame() != nil else { throw Rejection.superseded }
             }
             let context = StepContext(run: run, turn: 1, frame: frame, windows: desktop.windows(),
                                       front: desktop.frontApp()?.pid, focus: desktop.focusedElement())

@@ -11,7 +11,11 @@ final class FakeFrames: LiveFrameSource, @unchecked Sendable {
         get { lock.withLock { frame } }
         set { lock.withLock { frame = newValue } }
     }
-    var checkedAt: Double { nowMs() }
+    private var fixedCheck: Double?
+    var checkedAt: Double {
+        get { lock.withLock { fixedCheck ?? nowMs() } }
+        set { lock.withLock { fixedCheck = newValue } }
+    }
 }
 
 /// A real-input sink whose takeover monitor can be lost.
@@ -53,7 +57,9 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     var opened: [String] = []
     private(set) var firstLaunch: Double?
     var sites: [(URL, String?)] = []
+    var beforeVisiting: (() -> Void)?
     func openSite(_ url: URL, browser: String?, commit: (() -> Void) throws -> Void) async throws {
+        beforeVisiting?()
         try commit { sites.append((url, browser)) }
     }
     var capsule: LiveCapsule?

@@ -101,6 +101,20 @@ import Providers
         XCTAssertEqual(VoiceNavigation.parse("Open up Canva").actions, [.site("https://www.canva.com/")])
     }
 
+    func testAStalledCaptureDuringBrowserActivationBlocksTheSite() async throws {
+        let flight = VoiceFlight(ticket: ticket, gate: brain.gate, frames: frames, desktop: desktop, sink: sink)
+        let revision = try XCTUnwrap(brain.gate.reviseSpeech(ticket))
+        let route = VoiceNavigation.parse("Open Safari and visit Google")
+        let launch = Task { await flight.navigate(route, run: ticket, version: revision, readyAt: [0, 0]) }
+        let opened = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(opened)
+        frames.checkedAt = nowMs() - 700
+        desktop.front = (42, "com.apple.Safari")
+        await launch.value
+        XCTAssertEqual(flight.sent, [.app("Safari")])
+        XCTAssertTrue(desktop.sites.isEmpty)
+    }
+
     func testCorrectionBeforeAndAfterDispatch() async throws {
         try say("Open Notes")
         try say("Open Safari")
@@ -386,6 +400,16 @@ import Providers
         let next = try XCTUnwrap(server.requests.first)
         XCTAssertTrue(next.text.contains("New words from the user: Open Notes"))
         XCTAssertTrue(next.text.contains("Already dispatched locally in this utterance: open Safari"))
+    }
+
+    func testSiteLaunchRechecksProtectionAtCommit() async {
+        let brain = start()
+        defer { brain.shutdown() }
+        desktop.beforeVisiting = { [weak desktop] in desktop?.secureInput = true }
+        brain.submit("Visit Google")
+        await finish(brain)
+        XCTAssertTrue(desktop.sites.isEmpty)
+        XCTAssertNil(metrics.firstAction)
     }
 
     func testTakeoverBeforeCommitAndContinueNeverExecuteTheOldLaunch() async throws {
