@@ -178,6 +178,29 @@ final class Converter: @unchecked Sendable {
     init(to: AVAudioFormat) { self.to = to }
 
     func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        // Discrete microphone arrays have no speaker positions. The default
+        // AVAudioConverter mix can return all zeros for every input channel.
+        // Select the strongest channel without cancelling out-of-phase mics.
+        if buffer.format.channelCount > 1, !buffer.format.isInterleaved,
+           let channels = buffer.floatChannelData, buffer.frameLength > 0 {
+            let count = Int(buffer.frameLength)
+            var best = 0, strongest: Float = -1
+            for channel in 0..<Int(buffer.format.channelCount) {
+                let samples = UnsafeBufferPointer(start: channels[channel], count: count)
+                let energy = samples.reduce(Float.zero) { $0 + $1 * $1 }
+                if energy > strongest { best = channel; strongest = energy }
+            }
+            guard let mono = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1),
+                  let input = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength),
+                  let samples = input.floatChannelData?[0] else { return nil }
+            input.frameLength = buffer.frameLength
+            samples.update(from: channels[best], count: count)
+            return resample(input)
+        }
+        return resample(buffer)
+    }
+
+    private func resample(_ buffer: AVAudioPCMBuffer) -> Data? {
         let from = buffer.format
         guard from.sampleRate > 0, from.channelCount > 0 else { return nil }
         if converter?.inputFormat != from { converter = AVAudioConverter(from: from, to: to) }
