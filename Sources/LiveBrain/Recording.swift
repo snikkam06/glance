@@ -197,6 +197,14 @@ extension LiveCommand {
             return region.map { ["x": $0.minX, "y": $0.minY, "w": $0.width, "h": $0.height] } ?? [:]
         case .askUser(let question): return ["question": question]
         case .note(let text), .rewriteNotes(let text): return ["text": text]
+        case .figure(let parts):
+            return ["parts": parts.map { part -> [String: Any] in
+                ["shape": part.shape.rawValue, "color": part.tint.rawValue, "label": part.label,
+                 "center": [part.center.x, part.center.y, part.center.z], "size": [part.size.x, part.size.y, part.size.z]]
+            }]
+        case .draw(let kind, let start, let end, let label, let via):
+            return ["shape": kind.rawValue, "x": start.x, "y": start.y, "to_x": end.x, "to_y": end.y,
+                    "label": label, "via": via.map { [$0.x, $0.y] }]
         case .answer(let text, let at): return at.map { ["text": text, "x": $0.x, "y": $0.y] } ?? ["text": text]
         case .finish(let status, let remark): return ["status": status.rawValue, "remark": remark]
         case .listApps, .done, .cancelCurrentTask: return [:]

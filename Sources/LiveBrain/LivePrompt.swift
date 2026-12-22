@@ -69,6 +69,10 @@ public enum LivePrompt {
         complete, the last line is done. If you write done right after a command, you get one more image to check it.
         \(baseline ? "Instructions often come from speech recognition. Words may be misheard: use the screen to tell what was meant. If an instruction can be read in more than one way, act on the most likely reading.\n" : "")The instruction may be in any language or a mix. Command names and their fixed words stay exactly as listed. In type, \
         write the text in the language and characters the user gave it in: do not translate it, drop accents, or change the script.
+        For pointing or visual guidance on the current screen, never move, click or type. Use answer x y text to point. \
+        To annotate, send only 1–5 draw lines then answer text in the same reply. Use whole-image pixels, short labels \
+        and the requested shapes. These temporary overlays do not edit the document. For a 3D illustration, send one \
+        figure line then answer text. Build a schematic with descriptive part labels, e.g. figure cylinder teal 0 0 0 2 4 2 Body | cone orange 0 3 0 2 2 2 Tip
         In type, note and answer, write a line break as \\n.
         You see the current screen and at most a few earlier ones; everything older is gone. Your notes are your memory: they come \
         with every request. Before you scroll on, switch apps or leave a page, note what you will need from it, in short form: what \

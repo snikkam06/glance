@@ -27,6 +27,9 @@ public enum LiveCommand: Equatable, Sendable {
     case rewriteNotes(String)
     /// Ends the task with a reply shown to the user, in a bubble next to the point it is about when there is one.
     case answer(String, at: CGPoint?)
+    /// A display-only prefix to an answer. Both endpoints are in image pixels.
+    case draw(ScreenMark.Kind, from: CGPoint, to: CGPoint, label: String, via: [CGPoint] = [])
+    case figure([FigurePart])
     case done
     case finish(Finish, String)
     case cancelCurrentTask
@@ -99,6 +102,17 @@ struct CommandSpec {
               + "scroll or move on from what you will need. Does not end the reply.", params: [.init(name: "text", kind: .rest, help: "")]),
         .init(name: "notes_rewrite", help: "Replace all your notes with a shorter version of them, when they are nearly full.",
               params: [.init(name: "text", kind: .rest, help: "")]),
+        .init(name: "draw", help: "Annotate the screen without input. For ring or highlight give opposite corners. "
+              + "For arrow or line give start and end. Optional label up to 48 characters. "
+              + "To sketch a path, give 3–24 consecutive x y pairs instead, no label.", params: [
+            .init(name: "shape", kind: .word(ScreenMark.Kind.allCases.filter { $0 != .point }.map(\.rawValue)), help: "")] + xy + [
+            .init(name: "to_x", kind: .number, help: ""), .init(name: "to_y", kind: .number, help: ""),
+            .init(name: "label", kind: .rest, help: "", optional: true)]),
+        .init(name: "figure", help: "Rotatable 3D diagram. Give 1–16 parts separated by | on one line. "
+              + "Each: shape color x y z width height depth label (1–48 chars). Y up, Z toward viewer, center ±100, sizes 0.01–200. "
+              + "Shapes: " + FigurePart.Shape.allCases.map(\.rawValue).joined(separator: ",") + ". Colors: "
+              + FigurePart.Tint.allCases.map(\.rawValue).joined(separator: ",") + ".",
+              params: [.init(name: "parts", kind: .rest, help: "")]),
         .init(name: "answer", help: "End the task by showing the user your reply, such as a summary or the answer to a question, "
               + "in their language, in a bubble on the screen. x y: a point on what the reply is about, such as the article, "
               + "chart, message or setting, so the bubble appears next to it. Leave them out only when the reply is about "
@@ -207,6 +221,37 @@ extension Step {
         case "ask_user": command = .askUser(try text("question"))
         case "note": command = .note(try text("text"))
         case "notes_rewrite": command = .rewriteNotes(try text("text"))
+        case "draw":
+            let shape: ScreenMark.Kind = try word("shape")
+            let start = CGPoint(x: try number("x"), y: try number("y"))
+            let end = CGPoint(x: try number("to_x"), y: try number("to_y"))
+            let label = (arguments["label"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            if shape == .path {
+                let values = label.split(separator: " ")
+                guard (2...44).contains(values.count), values.count.isMultiple(of: 2) else {
+                    throw CommandError(message: "draw path: expected 3–24 coordinate pairs")
+                }
+                var via = [end]
+                for i in stride(from: 0, to: values.count, by: 2) {
+                    guard let x = Double(values[i]), let y = Double(values[i + 1]), x.isFinite, y.isFinite else {
+                        throw CommandError(message: "draw path: invalid coordinate", code: CommandError.badNumber)
+                    }
+                    via.append(CGPoint(x: x, y: y))
+                }
+                guard via.contains(where: { $0 != start }) else { throw CommandError(message: "draw path: empty path") }
+                command = .draw(.path, from: start, to: via.removeLast(), label: "", via: via)
+                break
+            }
+            guard shape != .point, start != end,
+                  (shape != .ring && shape != .highlight) || (start.x != end.x && start.y != end.y),
+                  label.count <= 48, label.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw CommandError(message: "draw: use a valid shape, distinct endpoints and a label of at most 48 characters")
+            }
+            command = .draw(shape, from: start, to: end, label: label)
+        case "figure":
+            let parts = try text("parts").split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count <= 16 else { throw CommandError(message: "figure: too many parts", code: CommandError.tooManyValues) }
+            command = .figure(try parts.map(Self.figurePart))
         case "answer":
             command = .answer(try text("text"), at: arguments["x"] == nil ? nil : CGPoint(x: try number("x"), y: try number("y")))
         case "done": command = .done
@@ -214,6 +259,24 @@ extension Step {
         case "cancel_current_task": command = .cancelCurrentTask
         default: throw CommandError(message: "unknown command \(name)")
         }
+    }
+
+    private static func figurePart(_ value: Substring) throws -> FigurePart {
+        let fields = value.split(separator: " ", maxSplits: 8)
+        guard fields.count == 9, let shape = FigurePart.Shape(rawValue: String(fields[0])),
+              let tint = FigurePart.Tint(rawValue: String(fields[1])) else {
+            throw CommandError(message: "figure: expected shape color x y z width height depth label")
+        }
+        let numbers = fields[2...7].compactMap { Double($0) }
+        let label = fields[8].trimmingCharacters(in: .whitespaces)
+        guard numbers.count == 6, numbers.allSatisfy(\.isFinite),
+              numbers.prefix(3).allSatisfy({ (-100...100).contains($0) }),
+              numbers.suffix(3).allSatisfy({ (0.01...200).contains($0) }),
+              !label.isEmpty, label.count <= 48, label.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw CommandError(message: "figure: check position, size and label (1–48 characters)")
+        }
+        return FigurePart(shape: shape, tint: tint, center: SIMD3(numbers[0], numbers[1], numbers[2]),
+                          size: SIMD3(numbers[3], numbers[4], numbers[5]), label: label)
     }
 
     /// One line of compact text, e.g. `click 640 400 double`, `key return`, `type hello\n`.
@@ -298,10 +361,18 @@ extension Step {
                 throw CommandError(message: "\(name): region coordinates must be between 0 and 1000", code: CommandError.badNumber)
             }
             converted = .inspect(scaled)
+        case .draw(let kind, let start, let end, let label, let via):
+            let (x, y) = try point(start.x, start.y)
+            let (toX, toY) = try point(end.x, end.y)
+            let vertices = try via.map { vertex in
+                let (px, py) = try point(vertex.x, vertex.y)
+                return CGPoint(x: px, y: py)
+            }
+            converted = .draw(kind, from: CGPoint(x: x, y: y), to: CGPoint(x: toX, y: toY), label: label, via: vertices)
         case .answer(let text, let at?):
             let (px, py) = try point(at.x, at.y)
             converted = .answer(text, at: CGPoint(x: px, y: py))
-        case .type, .key, .openApp, .wait, .listApps, .inspect(nil), .askUser, .note, .rewriteNotes, .answer(_, nil), .done, .finish, .cancelCurrentTask:
+        case .type, .key, .openApp, .wait, .listApps, .inspect(nil), .askUser, .note, .rewriteNotes, .figure, .answer(_, nil), .done, .finish, .cancelCurrentTask:
             converted = command
         }
         return Step(name: name, command: converted)
@@ -379,7 +450,7 @@ extension Step {
         case .wait: return "wait"
         case .done: return "done"
         case .move: return "move"
-        case .hold, .release, .listApps, .inspect, .askUser, .note, .rewriteNotes, .answer, .finish, .cancelCurrentTask: return name
+        case .hold, .release, .listApps, .inspect, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .finish, .cancelCurrentTask: return name
         }
     }
 
@@ -395,6 +466,7 @@ extension Step {
     var hasPoint: Bool {
         switch command {
         case .inspect(let region): return region != nil
+        case .draw: return true
         case .answer(_, let point): return point != nil
         default: return !coordinates.isEmpty
         }

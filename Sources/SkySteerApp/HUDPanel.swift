@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Carbon
 import LiveBrain
 import SkySteerCore
 import SwiftUI
@@ -76,6 +77,20 @@ class HUDPanel: NSPanel {
     private let doneDisplayDuration: TimeInterval
     let state = HUDController()
     private var glance: GlanceCursor?
+    private var annotations: AnnotationPanel?
+    private lazy var guidance = AnswerGuidance(secureInput: { IsSecureEventInputEnabled() }) { [weak self] marks, first in
+        guard let self else { return }
+        guard let mark = marks.first, model.mode == .live, model.hud.phase == .answered else {
+            annotations?.hide()
+            if !state.pointerAway { glance?.hide() }
+            return
+        }
+        if annotations == nil { annotations = AnnotationPanel() }
+        annotations?.show(marks)
+        bubble?.avoid(marks)
+        if glance == nil { glance = GlanceCursor(colors: state.colors) }
+        glance?.point(at: mark.target, home: cursorHome, first: first)
+    }
     private var cursorHome: CGPoint {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         // Match the tip of the bottom-trailing glyph on the 112-point live avatar.
@@ -126,7 +141,7 @@ class HUDPanel: NSPanel {
                                                          start: { [weak self] in self?.start() }))
         host.sizingOptions = [.preferredContentSize]
         panel.contentViewController = host
-        bubble = AnswerBubbleController(model: model, state: state) { [weak self] in self?.panel.frame ?? .zero }
+        bubble = AnswerBubbleController(model: model, state: state, guidance: guidance) { [weak self] in self?.panel.frame ?? .zero }
         updateMaxHeight()
         let maxPanelWidth = HUDLayout.maxWidth + HUDLayout.shadowInsets.leading + HUDLayout.shadowInsets.trailing
         panel.setContentSize(host.sizeThatFits(in: CGSize(width: maxPanelWidth, height: state.maxHeight)))
@@ -139,6 +154,7 @@ class HUDPanel: NSPanel {
         // on the next turn of the main loop, so nothing can be sent in between.
         model.$mode.dropFirst().filter { $0 != .live }
             .sink { [weak self] _ in
+                self?.guidance.reset()
                 self?.discardTyping()
                 self?.state.pointerAway = false
                 self?.glance?.hide()
@@ -149,6 +165,7 @@ class HUDPanel: NSPanel {
         model.capsule = self
         model.$hud.map(\.phase).removeDuplicates().sink { [weak self] phase in
             guard let self else { return }
+            if phase != .answered { guidance.dismiss() }
             state.finishedAtDock = phase == .done && !state.pointerAway
             guard let glance else { return }
             switch phase {
@@ -165,9 +182,33 @@ class HUDPanel: NSPanel {
         model.$hud.combineLatest(model.$mode).receive(on: RunLoop.main)
             .sink { [weak self] hud, mode in self?.scheduleDoneDismiss(hud: hud, isLive: mode == .live) }
             .store(in: &watches)
-        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in self?.updateMaxHeight() }
+        model.$hud.map(\.phase).removeDuplicates().combineLatest(model.$starting, state.$typing, state.$doneDismissed)
+            .combineLatest(model.$mode, state.$answerOpen.removeDuplicates())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateFollower() }
             .store(in: &watches)
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .merge(with: workspace.publisher(for: NSWorkspace.activeSpaceDidChangeNotification))
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.guidance.reset() }
+            .store(in: &watches)
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in
+                self?.guidance.reset()
+                self?.updateMaxHeight()
+            }
+            .store(in: &watches)
+    }
+
+    private func updateFollower() {
+        let phase = model.hud.phase
+        let idle = phase == .ready || phase == .listening || (phase == .done && state.doneDismissed)
+            || (phase == .answered && !state.answerOpen)
+        let follow = model.hasLive && model.selectedApplication == nil && idle && !state.typing &&
+            !state.pointerAway && UserDefaults.standard.bool(forKey: "followMacPointer")
+        if follow, glance == nil { glance = GlanceCursor(colors: state.colors) }
+        glance?.followMouse(follow)
     }
 
     /// Type a Task, from the capsule or the menu. Opens the field only; nothing is sent until the user presses Send.
@@ -630,6 +671,11 @@ extension HUDPanelController: LiveCapsule {
     var windowID: Int? { panel.isVisible && !state.typing ? panel.windowNumber : nil }
 
     func moveAside() { place(atBottom: !atBottom) }
+
+    func prepareGuidance(_ marks: [ScreenMark], run: Int, frame: LiveFrame, frames: LiveFrameSource) {
+        guard model.mode == .live, run >= model.hud.run else { return }
+        guidance.prepare(marks, run: run, frame: frame, frames: frames)
+    }
 
     func pointerPosted(_ action: InputAction) {
         guard model.mode == .live else { return }
