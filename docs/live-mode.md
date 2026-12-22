@@ -5,7 +5,7 @@ In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start No
 ## What runs on your Mac
 
 - Apple Speech transcribes the microphone on device. If on-device recognition is unavailable, use typing. Live Mode does not add an audio upload path.
-- While Execute is active, ScreenCaptureKit monitors the main display at up to 30 frames per second. A small map of brightness changes helps select the next stable image after an action. A bounded wait lets the app continue looking even on animated screens.
+- While Execute is active, ScreenCaptureKit monitors the chosen app or main display at up to 30 frames per second. A small map of brightness changes helps select the next stable image after an action. A bounded wait lets the app continue looking even on animated screens.
 - After a known navigation or focus change, the model can ask the Mac to check for a browser, a text field or a named control. A named click requires one exact Vision text match plus a matching Accessibility control in the foreground application. The app checks the target again before input. Ambiguous matches and failed checks discard dependent commands and prompt a fresh look.
 - Repeated actions on matching screens and navigation cycles trigger a change of strategy. If the same attempt stalls again the task pauses. Use **Continue** or give a new instruction.
 
@@ -13,7 +13,11 @@ In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start No
 
 Glance can open a menu, right-click for a context menu or hover over a submenu row. Each menu step ends the current batch of commands. After a click, Glance can take its next look as soon as the list expands and settles. After a hover, it waits 480 ms plus a short settling period if needed. This gives a new submenu time to open after the previous one disappears, even when the app draws both menus inside one window.
 
-**Use Mac pointer for menus** is on by default. Glance moves the Mac pointer to the checked foreground target for hover, opening menus and the next menu selection. This helps apps that read the system pointer position. The pointer stays at the last target. End Execute and turn this setting off to keep the Mac pointer independent. Use **Esc** to pause before taking over.
+With [**Independent control**](setup.md#work-in-one-app), Glance moves one app’s windows to a temporary display and includes that app alone in the capture. It converts each image point to global coordinates on that display, then stamps the directed event with the receiving window and the local point. The pointer stays with you. Keyboard events go to the selected process with their own modifiers. A task can send the app a local activation notification so controls can track the directed pointer without requesting foreground focus. Glance pairs it with a local deactivation at the end of the task unless you have brought the app forward.
+
+If hover leaves a visible submenu arrow without children, the model can try clicking the parent once. If a popup disappears, Glance asks for a fresh decision. A lost target, changed display or mismatched capture cannot send input through the desktop. This feature uses macOS software display APIs that may be unavailable after a system update. It runs without a virtual machine.
+
+In **Full Desktop**, **Work in → Use Mac pointer for desktop menus** is on by default. Glance moves the Mac pointer to the checked foreground target for hover, opening menus and the next menu selection. This helps apps that read the system pointer position. The pointer stays at the last target. Turning off this switch leaves keyboard focus shared. Use **Esc** to pause before taking over.
 
 Glance asks macOS which window will receive the pointer, even when a click-through overlay covers the display. It checks that window against the foreground app and the windows visible when the model looked. For the system menu bar, Accessibility must also identify the foreground app’s menu item. A popup that opens or moves during these checks stops the action. A window that appears after the final check can still intercept input.
 

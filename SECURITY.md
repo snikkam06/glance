@@ -1,6 +1,6 @@
 # Security Policy
 
-Glance captures your main display and, once you choose **Start Now**, sends real mouse and keyboard input on macOS. Treat it with the same care as any privileged automation tool.
+After **Start Now**, Glance captures the selected app or your main display and sends real mouse and keyboard input on macOS. Treat it with the same care as any privileged automation tool.
 
 ## Reporting a Vulnerability
 
@@ -22,10 +22,11 @@ Glance uses defense-in-depth guardrails to reduce accidental or adversarial acti
 
 ### macOS Permissions
 
-- **Screen Recording**: captures the main display during an active session, including notifications and background windows. Screenshots are sent to your chosen model provider (`api.openai.com`, or `http://127.0.0.1:<port>/v1/chat/completions` for **Local model**) while a task runs, even when a blocked app is visible on screen. With OpenAI, a request that starts its context over also sends up to three earlier screenshots of the same task again, never one taken while a blocked app was in front; **Local model** sends only the current screenshot.
+- **Screen Recording** captures the main display in **Full Desktop**, including notifications and other windows. In **Independent control**, ScreenCaptureKit includes the chosen running app on its temporary display. This can include any of that app’s windows, dialogs and popups there. Planning turns send selected screenshots to your chosen model provider. With OpenAI, a request that starts its context over can also send up to three earlier screenshots of the same task, excluding images taken with a blocked app in front. **Local model** sends the current screenshot only.
+- **Independent control** uses a temporary software display on this Mac. Glance starts a child process of its signed executable to hold that display for the session. Accessibility moves the chosen app’s visible movable windows. Glance checks the process for capture, targets, focus, keys and pointer delivery. It does not post system mouse or keyboard events in this mode. The selected app can still change shared files, use the clipboard, launch another app or bring itself forward. Do not rely on this feature for security isolation.
 - **Accessibility**: used to inspect UI targets (such as password fields), to compare typed text with the field it went to, and to synthesize input. Revoking it ends Execute; you can do so anytime in **System Settings → Privacy & Security → Accessibility**.
 - **Takeover and the talk key** (also Accessibility, no Input Monitoring): an event tap hands every mouse and keyboard event on unchanged and only looks at its kind. Before the first task, the listener must observe one user mouse or keyboard event to confirm it is active. During a task, ordinary mouse movement does not pause execution; only `Esc` pauses it, wherever it is pressed. Clicks, drags, scrolls and other key presses do not. The same listener notices the talk key, Right Command unless you change it, which does not pause a task either. With hands-free off, input is on hold while it is held. Only the kind of input is logged, never keys or positions.
-- **Microphone**: optional, OpenAI provider only (voice is off for **Local model** and no transcription connection opens); open only while the talk key is held or hands-free is on, streaming audio to `api.openai.com` for realtime transcription, with the language codes of this Mac and the names of open apps as hints. The talk key sends sound only while it is held. While hands-free is on, all microphone audio is streamed continuously, not only detected speech, and OpenAI decides where sentences start and end. If microphone access is already granted, the connection opens when a session starts and is kept until it ends, but it carries no audio and no hints until the talk key is held. A session starts with hands-free off.
+- **Microphone** access is optional. Apple Speech recognizes talk-key and hands-free speech on this Mac. If on-device recognition is unavailable, use typing. The model receives text. Glance never uploads or records microphone audio.
 
 ### Prompt Injection and Untrusted Screen Content
 

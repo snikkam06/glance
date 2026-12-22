@@ -6,7 +6,7 @@ This guide covers the first task, using a local model, voice and controls, known
 
 Choose **ChatGPT** to use a supported subscription with usage sharing enabled. **API key** uses separate API billing. You can also [use a local model](#use-a-local-model) for typed tasks. Model checks and warm-up requests use synthetic images and can count toward your plan or API usage.
 
-**Execute controls your Mac for real and does not ask before each step.** A step can send, delete or buy something. Start with a blank document, and hide private windows and notifications: each planning turn sends a screenshot of your main display to your chosen model provider.
+**Execute controls your Mac for real and does not ask before each step.** A step can send, delete or buy something. Start with a blank document and hide private windows and notifications. These steps use **Full Desktop**, which sends a screenshot of your main display to your chosen provider on each planning turn. You can also [work in one app](#work-in-one-app).
 
 1. Under **Allow Mac Access**, choose **Allow** for **Screen Recording** and **Accessibility**, before pasting your key. macOS may ask to quit and reopen Glance, which clears a pasted key that has not been checked yet.
 2. Choose **Continue with ChatGPT** and sign in, or enter the credentials for your chosen provider. Choose **Check Model** if shown.
@@ -15,6 +15,16 @@ Choose **ChatGPT** to use a supported subscription with usage sharing enabled. *
 5. Enter `Type hello in the document.` and press Return or click the Send arrow.
 
 Choose **End Session**, the ✕ button on the capsule, to turn Execute off and stop screen capture, or **Quit Glance** to exit. Glance never starts Execute by itself: after a changed key, model, reasoning effort or permission, or an ended session, you start it again with **Start Now** on the capsule, which stays on screen, or in **Settings…**.
+
+## Work in one app
+
+1. Open the app you want Glance to use. Leave its windows visible on the current desktop. Exit full screen and unminimize the window you need.
+2. In **Settings**, finish **Check Model**. Under **Work in → Independent control**, choose the running app. If two copies share a name, their process numbers distinguish them.
+3. Choose **Start Now**. Glance creates a temporary display on this Mac, moves the app’s visible movable windows there and captures that app. Switch to a different app for your own work. Move your mouse or press a key once before giving the first instruction.
+4. Give Glance a task. Open **Settings → App preview** for a read-only view. **Esc** pauses a task even while you are working elsewhere. **Stop** ends the task and leaves the session open.
+5. Choose **End Session** to stop capture and return the windows. Choose **Full Desktop** before starting again if your task needs several apps. Each launch starts with Full Desktop selected.
+
+Independent control uses one running process. Use menus inside its windows. The system menu bar, separate helper apps, cross-app navigation and windows on other Spaces are outside its scope. If the selected app quits or is hidden, the session ends. Some apps require actual foreground focus or read the physical cursor. Native menus can dismiss when you click elsewhere. An unavailable display or window prevents independent control from starting. Glance never switches to desktop input to complete the task.
 
 ### Building from source
 
@@ -57,7 +67,7 @@ Ask about what is on the screen, such as "Summarize this page", and the answer a
 
 - **Hands-free hears the room.** With music, a video or other people talking nearby, it can still take their words for an instruction; use the talk key there.
 - **A keychain prompt after each rebuild.** A build signed without an Apple team identity, as with `CODESIGN_IDENTITY=-`, counts as a new app to the keychain. Once you have saved a key, macOS asks for your login keychain password at the first launch after a rebuild, and Glance shows no window until you answer. **Always Allow** stops the prompt for that build.
-- **Voice needs more models.** The talk key uses `gpt-live-transcribe` and hands-free `gpt-transcribe`, which **Check Model** does not test. Your OpenAI key needs access to it as well as to the task model. Typed tasks work without it.
+- **Voice requires on-device recognition.** If Apple Speech cannot transcribe on this Mac, use **Type a task**. Audio stays on the Mac.
 
 ## Everyday controls
 

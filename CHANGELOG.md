@@ -10,14 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [Independent control](docs/setup.md#work-in-one-app) lets Glance use an app’s in-window menus while you type and move the mouse in another app. Choose a running app under **Settings → Work in**. **App preview** shows its temporary display and **End Session** returns its windows.
 - [Adaptive reasoning](docs/live-mode.md#adaptive-reasoning) for ChatGPT sessions. Simple actions keep the selected effort. For complex tasks the model can plan, retain a brief, review the result and request targeted fixes. Long tasks can run a text-only strategy check alongside execution without scheduled review pauses. Uncertain results get a fresh check, and the capsule keeps the reason and Continue visible if work cannot proceed. Live Performance counts planning and review turns. Task History shows the reasoning phase and compares outgoing and returned speeds.
 - [Live Mode](docs/live-mode.md) for ChatGPT accounts. It watches the display locally, checks when controls are ready, steers read-only previews and pauses repeated actions that make no progress. Live Performance shows task timings, model turns and locally resolved actions.
 
 ### Fixed
 
-- Foreground menus and hover use macOS mouse events when **Use Mac pointer for menus** is enabled. Glance checks the actual mouse recipient through click-through overlays, verifies native menu-bar items and detects popup changes before sending input.
+- Foreground menus and hover use macOS mouse events when **Use Mac pointer for desktop menus** is enabled in Full Desktop. Glance checks the actual mouse recipient through click-through overlays, verifies native menu-bar items and detects popup changes before sending input.
 - Glance sends each character separately and presses and releases shortcut modifiers. Menu clicks update the active row before selection. Glance keeps track of menus through typing and inspection, checks search results before Return and retains retry limits across typed searches.
-- The new **Use Mac pointer for menus** setting moves the system pointer for foreground menus and hover by default. Live Mode checks pop-up windows and low-contrast color changes, shows nearby controls when uncertain and blocks repeated menu routes even after intervening commands.
+- Live Mode checks pop-up windows and low-contrast color changes, shows nearby controls when uncertain and blocks repeated menu routes even after intervening commands.
 - Glance checks each menu level on a fresh screen, waits for delayed submenus and can zoom in on small rows. Live Mode recognizes repeated navigation even when the pointer lands a few pixels away.
 - The agent pointer stays visible for quick shortcuts and holds the last pointer target for at least half a second on completion. It faces inward at screen edges, and finishing one task no longer hides the next task’s pointer.
 - ChatGPT subscription tasks keep a persistent WebSocket and reuse the previous response. Incomplete replies and optional voice previews stay separate from new commands. A temporary connection failure can recover during the same task.

@@ -39,7 +39,9 @@ Glance keeps the recent request, screen context, and actions in mind so you can 
 
 Visi is the floating face that reacts to your voice and follows the task. Click to toggle hands-free listening, hover for controls, or right-click to preview expressions and pin the controls.
 
-**Watch the blue pointer.** A ripple means Glance sent a click. The target app can still ignore it. By default Glance moves your Mac pointer for menus and hover in the active app. Turn off **Use Mac pointer for menus** in Settings to keep your pointer independent. You share keyboard focus and the active window, so pause before taking over.
+**Keep using your Mac.** Open **Settings → Work in** after the model check. Under **Independent control**, choose an open app, then choose **Start Now**. Glance moves its visible windows to a temporary display on this Mac. Work in a different app while Glance uses the selected app’s controls. **End Session** brings the windows back. [Setup and limits](docs/setup.md#work-in-one-app)
+
+**Full Desktop** is the default. It shares keyboard focus and can move the Mac pointer for menus. A blue ripple means Glance sent a click. The app can still ignore it. Press **Esc** to pause.
 
 | Control | What it does |
 | --- | --- |
@@ -64,7 +66,7 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 
 ## How it works
 
-**Live Mode** watches your main display locally at up to 30 frames per second during Execute. Glance can wait for a button or field to appear before continuing. Only selected images and text go to the model. There’s no continuous video upload. [Inside Live Mode →](docs/live-mode.md)
+**Live Mode** watches the chosen app or your main display locally at up to 30 frames per second during Execute. Glance can wait for a button or field to appear before continuing. Only selected images and text go to the model. There’s no continuous video upload. [Inside Live Mode →](docs/live-mode.md)
 
 **Act while speaking** lets familiar navigation commands like “Open Safari” or “Go back” start early. Longer requests can send up to two read-only previews as you speak. Switch this off in Settings if you prefer Glance to wait until you finish.
 
@@ -84,7 +86,7 @@ Open **Live Performance** to inspect timing and connection status. To time recog
 <details>
 <summary><strong>Pointer compatibility and accessibility</strong></summary>
 
-With **Use Mac pointer for menus** on, Glance uses system mouse events to hover, open menus and select rows in the foreground app. It checks which window macOS would click before sending input. The pointer stays at the target until moved again. Other mouse actions go directly to the checked window. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
+In **Full Desktop**, **Work in → Use Mac pointer for desktop menus** is on by default. Glance checks which foreground window macOS would click before moving the pointer to hover, open menus or select a row. The pointer stays at the target. Turning off the setting still leaves keyboard focus shared. For separate mouse and keyboard input, select an app under **Independent control**. The blue pointer is excluded from model screenshots. Enable **Reduce Motion** in macOS to skip travel and animated effects.
 
 </details>
 
