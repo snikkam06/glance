@@ -81,6 +81,24 @@ enum VoiceNavigation: Equatable {
         var complete = false
     }
 
+    /// Recognition replaces the entire phrase. A new clause confirms the
+    /// preceding one, but never inherits its stability time after a rewrite.
+    struct Stability {
+        private(set) var actions: [VoiceNavigation] = []
+        private var since: [Double] = []
+
+        mutating func update(_ route: Route, at now: Double, live: Bool) -> [Double] {
+            let shared = live ? zip(actions, route.actions).prefix(while: ==).count
+                              : (actions == route.actions ? actions.count : 0)
+            actions = route.actions
+            since = Array(since.prefix(shared)) + Array(repeating: now, count: actions.count - shared)
+            return since.enumerated().map { index, start in
+                let confirmed = !route.complete || (live && index + 1 < actions.count)
+                return start + (confirmed ? (live ? 42 : 65) : 180)
+            }
+        }
+    }
+
     static func parse(_ text: String) -> Route {
         var words = normalize(text)
         if words.hasPrefix("please ") { words.removeFirst(7) }
@@ -123,7 +141,7 @@ enum VoiceNavigation: Equatable {
     private var previewPID: Int32?
     private var liveMode = false
     var previewCount: Int { requests }
-    private var candidate: [Action] = [], since = 0.0
+    private var stability = Action.Stability()
     private var receipts: [(index: Int, action: Action)] = []
     private(set) var lastPost: Double?
     private(set) var failed = false
@@ -147,31 +165,26 @@ enum VoiceNavigation: Equatable {
                 plan: @escaping @Sendable (String, LiveFrame, LiveSteering?) async -> String?) {
         liveMode = live
         guard gate.currentSpeech(ticket, revision) else { return }
+        // A newer snapshot may have superseded one before it reached this actor.
+        // The missing words cannot count as evidence that a clause was stable.
+        if revision != self.revision + 1 { stability = Action.Stability() }
         self.revision = revision
         let words = Action.normalize(text)
         let route = Action.parse(words)
         let corrected = !planned.isEmpty && !words.hasPrefix(planned + " ") && words != planned
         if corrected {
-            if !live || steer == nil || candidate != route.actions {
+            if !live || steer == nil || stability.actions != route.actions {
                 planning?.cancel()
                 steer = nil
             }
             planned = ""
             hint = nil
         }
-        if candidate != route.actions {
-            since = nowMs()
-            candidate = route.actions
-        }
+        let readyAt = stability.update(route, at: nowMs(), live: live)
         worker?.cancel()
         worker = Task { [weak self] in
             guard let self else { return }
-            // A conjunction confirms the preceding clause even while more words arrive.
-            let delay = route.complete ? 180.0 : (live ? 42.0 : 65.0)
-            let remaining = max(0, delay - (nowMs() - since))
-            try? await Task.sleep(for: .milliseconds(remaining))
-            guard valid(ticket, revision) else { return }
-            await navigate(route, run: ticket, version: revision)
+            await navigate(route, run: ticket, version: revision, readyAt: readyAt)
             guard !route.complete, !failed, valid(ticket, revision), requests < 2 else { return }
             let count = words.split(separator: " ").count
             guard count >= 5, count >= planned.split(separator: " ").count + 4, words.count <= 600 else { return }
@@ -237,13 +250,19 @@ enum VoiceNavigation: Equatable {
         planning?.cancel()
     }
 
-    func navigate(_ route: Action.Route, run: Int, version: Int?) async {
+    func navigate(_ route: Action.Route, run: Int, version: Int?, readyAt: [Double] = []) async {
         for (index, action) in route.actions.enumerated() {
             guard valid(run, version), !failed else { return }
             if let prior = receipts.last(where: { $0.index == index }) {
                 if prior.action == action { continue }
                 // A corrected app can replace the old one. Never replay a relative action on a revision.
                 guard case .app = action, case .app = prior.action, index == 0 else { return }
+            }
+            if version != nil {
+                guard readyAt.indices.contains(index) else { return }
+                let remaining = readyAt[index] - nowMs()
+                if remaining > 0 { try? await Task.sleep(for: .milliseconds(remaining)) }
+                guard valid(run, version) else { return }
             }
             guard receipts.count < 6, safe(), let frame = frames.latest, nowMs() - frames.checkedAt < 650 else { return }
             if index > 0, let browser, desktop.frontApp()?.bundleID != browser {

@@ -32,6 +32,42 @@ import SkySteerCore
         XCTAssertTrue(finished)
     }
 
+    func testGrowingRouteKeepsOnlyTheSharedPrefixStable() {
+        var timing = VoiceNavigation.Stability()
+        func update(_ words: String, _ time: Double) -> [Double] {
+            timing.update(VoiceNavigation.parse(words), at: time, live: true)
+        }
+        XCTAssertEqual(update("Open Safari", 0), [180])
+        XCTAssertEqual(update("Open Safari and go to YouTube", 75), [42, 255])
+        XCTAssertEqual(update("Open Safari and go to Google", 90), [42, 270])
+        XCTAssertEqual(update("Open Chrome and go to Google", 100), [142, 280])
+        XCTAssertEqual(update("Open Chrome and go to Google and", 150), [142, 142])
+        XCTAssertEqual(update("Other words", 160), [])
+        XCTAssertEqual(update("Open Chrome", 165), [345])
+        var standard = VoiceNavigation.Stability()
+        let route = VoiceNavigation.parse("Open Safari and go to YouTube")
+        XCTAssertEqual(standard.update(route, at: 0, live: false), [180, 180])
+    }
+
+    func testRevisingTheSecondClauseDoesNotLaunchTwiceOrSendTheOldSite() async throws {
+        desktop.front = (42, "com.apple.Safari")
+        let flight = VoiceFlight(ticket: ticket, gate: brain.gate, frames: frames, desktop: desktop, sink: sink)
+        func partial(_ words: String) throws {
+            let revision = try XCTUnwrap(brain.gate.reviseSpeech(ticket))
+            flight.update(words, revision: revision, live: true, socket: nil) { _, _, _ in nil }
+        }
+        try partial("Open Safari and go to YouTube")
+        let launched = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(launched)
+        XCTAssertTrue(desktop.sites.isEmpty)
+        try partial("Open Safari and go to Google")
+        let visited = await waitUntil { !self.desktop.sites.isEmpty }
+        XCTAssertTrue(visited)
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(desktop.sites.map { $0.0.host }, ["www.google.com"])
+        flight.cancel()
+    }
+
     func testOpenThenSiteBeforeFinalExactlyOnce() async throws {
         desktop.front = (42, "com.apple.Safari")
         let began = nowMs()
