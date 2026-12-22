@@ -79,7 +79,7 @@ Glance supports a signed-in ChatGPT subscription, an explicitly selected separat
 
 Choose Standard, Fast or Ultrafast under **Connect a Model**. Settings shows the service tier actually returned. Orange means a mismatch or an unreported tier. Availability and usage depend on your model and plan. Changing speed ends the session and requires a new model check.
 
-Open **Live Performance** to inspect timing and connection status. To time recognition with a synthesized sentence, run the signed app executable with `--check-local-voice`. This needs existing Speech Recognition permission and uses no microphone, screen, input events or model requests. A timing of -1 means the phrase or final result wasn’t observed.
+Open [**Live Performance**](docs/live-mode.md#measurements) to see time to first action, model output time and connection status. To time recognition with a synthesized sentence, run the signed app executable with `--check-local-voice`. This needs existing Speech Recognition permission and uses no microphone, screen, input events or model requests. A timing of -1 means the phrase or final result wasn’t observed.
 
 </details>
 

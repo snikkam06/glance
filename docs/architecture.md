@@ -1,19 +1,22 @@
 # Architecture and Task Flow
 
-Glance is a single native Swift macOS menu-bar app built around `LiveBrain`, OpenAI Responses tasks, and OpenAI Realtime voice transcription. It uses Apple frameworks and the Swift standard library only, with no third-party Swift packages, no CLI, and no offline demo product.
+Glance is a native Swift macOS menu-bar app built around `LiveBrain`, OpenAI Responses and Apple on-device speech recognition. Typed tasks can also use a local Chat Completions server. The app uses Apple frameworks and the Swift standard library.
 
 ## How a task runs
 
 ```mermaid
 flowchart TD
     T["Type a Task"] --> C["Task and recent context"]
-    V["Talk"] -->|audio| R["OpenAI realtime transcription"]
-    R -->|text| C
-    M["Main display"] -->|local frames| F["ScreenCaptureKit"]
-    F -->|current screenshot each turn, earlier ones on a fresh context| P["OpenAI Responses API"]
-    C --> P
+    V["Talk"] -->|local audio| R["Apple Speech on this Mac"]
+    R -->|final text| C
+    R -->|stable navigation when enabled| N["Restricted local navigation"]
+    C -->|eligible standalone launch| N
+    M["Main display or selected app"] -->|local frames| F["ScreenCaptureKit"]
+    F -->|selected images| P["Task model"]
+    C -->|model needed| P
     P -->|streamed text| L["Parse one action line"]
     L --> G["Check target and local policy"]
+    N --> G
     F -->|latest pixels| G
     G -->|rejected| C
     G -->|passed| B["Check task is still active"]
@@ -32,15 +35,13 @@ flowchart TD
 
 ### Words and meaning
 
-- There are two ways in, and they differ in who decides where a sentence ends. The talk key uses `gpt-live-transcribe` without turn detection: the release ends the sentence, and the app commits it. Hands-free uses `gpt-transcribe` with semantic turn detection (`semantic_vad`, eagerness `high`) and near-field noise reduction: every piece of microphone sound is streamed, and the service says when speech starts, when it stops and which item it committed. The app holds input at the start, delivers transcripts in spoken order, and decides nothing from loudness. The level meter alone reads the loudness.
-- The transcription models only transcribe and detect the language themselves. `SpeechHints` gives it the languages and keyboards set up in macOS and the names of open apps. They go out with the first hold over a connection, before its sound, and again before a later one when other apps are open; hands-free sends them when it is turned on. They are hints, not limits: speech in a language that is not among them is still transcribed. If the service refuses them, the session goes on without, or with those it took before. Nothing in the app looks for stop words or judges a language.
+- `LocalSpeech` requires Apple Speech on-device recognition for both hold-to-talk and hands-free input. The existing transcription event stream stays in the process. Audio and recognition hints stay on the Mac. If recognition is unavailable, the user can type.
+- Releasing the talk key ends a held utterance. For hands-free input, the first words start a turn. The pause detector counts consecutive quiet samples after speech, including those received before the first recognition result. It requires recognized words and 14,400 quiet samples at 24 kHz to end the audio request. New sound resets the pause. A tap, a shortcut or noise without words does not pause the task.
+- `LiveBridge` advances the input gate before delivering a speech revision on the main actor. With **Act while speaking** enabled, only the restricted `VoiceNavigation` grammar can post input before the final transcript. In Live Mode, each unchanged leading clause keeps its stability time. A rewrite invalidates the changed clause and everything after it.
+- Longer utterances can send up to two read-only preview updates with partial text and selected images. A preview can inform the next request but cannot enter the command parser. Glance discards stale observations. Turning **Act while speaking** off defers navigation and task requests until the final transcript.
+- In **Full Desktop**, ChatGPT Live Mode can handle a standalone request to open a known app, a site or a site in a specific browser. This works after Send or the final transcript. The local shortcut requires confirmed keyboard handoff after Send. Mixed typed tasks and interrupted tasks go through the model. A dispatch receipt tells subsequent requests what already went out, even if the app is still coming forward.
 - The task model decides what words mean. `cancel_current_task` ends the work, is bound to the newest words, and is ignored when anything newer has happened. Clicking a Cancel button is ordinary work.
-- Local control needs no model: the start of speech holds input at once, and **Stop** in the menu bar ends a task and Esc pauses it. Nothing else the user does with the mouse or keyboard in another app pauses it.
-- The model gets only whole sentences. Partial transcripts are never planned on. A lost transcript pauses the task instead of letting old input go on. So does one whose partial transcript had words and whose end had none. Sound without any words only ends the hold, hands-free also when the service keeps a sentence open for eight seconds, and words that come after all hold again: the task goes on with a new request from a new picture, and what speech voided stays void.
-- The talk key is read on the takeover tap and is no takeover itself. A session starts with the microphone closed. Pressing the key holds input and opens the microphone at once; sound is uploaded only once the key has been down for 0.2 seconds. The microphone closes 0.15 seconds after the release, so the last word is whole. If microphone access is already granted, the transcription connection opens with the session, so a press need not wait for one. Until a hold it carries only the model and the audio format: no sound and no hints.
-- An unused connection is asked for a sign of life every 15 seconds, and nothing else wakes it. It is replaced when a ping fails or is not answered, after the Mac has slept, and five minutes before it expires, which is after an hour unless the service says otherwise; never in the middle of a sentence. One that had lasted five minutes is replaced at once. Otherwise the wait is 15 seconds and doubles up to five minutes. After a rejected key, a model the key may not use or a used-up quota, nothing is opened before the next press. A press that finds no connection, or one silent for 20 seconds, opens its own; its sound is kept and sent once the connection is ready. One that is lost during a tap or a shortcut changes nothing for a running task.
-- Hands-free is the user's choice and has its own connection. It replaces it between two sentences five minutes before it expires and after the Mac has slept, sending the sound since the last sentence ended again, at most its last second, so a sentence that was just beginning is whole. A connection lost between sentences after the Mac has slept or close to expiry is replaced the same way. Otherwise it connects again once by itself when the connection is lost between sentences; a second loss within five minutes, counting time asleep, a loss in the middle of a sentence or a replacement that does not open turns it off with an error and stops what the sentence held. Turning it off closes the microphone at once and commits a sentence still being said; what was said is delivered, then the connection closes. Words begun in about the last half second can be missed, because the service has not yet heard them as speech; the talk key gets the microphone back at once, and hands-free opens again only after the old connection is over. The key opens no second microphone and has no connection ready until hands-free is off. Only one of the two has the microphone at a time. Another key or a click while it is held makes it a shortcut and drops what was being said.
-- Words are open to takeover from the moment `LiveGate` takes them, before the main thread hears of them. **Continue** and typed words void everything said before, in the same step that voids old input. That includes speech already queued in `LiveBrain`: until a request has used a paused task, the paused task is what Continue goes on with.
+- **Stop** ends the task and **Esc** pauses it. Holding the talk key is not a takeover. A lost transcript pauses pending work when recognized words could have changed the instruction. **Continue** and typed words supersede unfinished speech.
 
 ### Interruptions and results
 
@@ -53,11 +54,11 @@ flowchart TD
 - The context holds the instructions, the ledger and recent steps, the app in front and the role of the focused element, and the newest picture, plus earlier screens when it starts over. Long tasks are summarized. No Accessibility tree is sent.
 - A chained request goes on from the model's last reply and uploads only its new pictures: the current screen and any `inspect` part. One context holds at most six `input_image`s; a request that would go past that starts over instead. A refused command or a wait the screen cut short keeps the chain: on the WebSocket the end of the reply is awaited for at most 150 ms, and the next request says which lines did not run. Speech, new words, a stop or a takeover leave no chain, also when the rest of the reply arrives later.
 - A request that starts over, after six pictures, on a new connection, after a retry or over HTTPS, shows up to three earlier screens of the task: the last two of other apps and one other page of the app in front, oldest first, as the same JPEGs that were uploaded before. With the current screen and an `inspect` part that is at most five pictures. A screen counts as another one when at least a tenth of it differs, so quick work on one screen, such as a target grid or a game board, carries none. Screens taken while a blocked app was in front are not kept. Only the JPEG and its signature are kept, and they are dropped when the task ends or pauses and with new words.
-- After a reply that brought another app to the front, the next picture waits until nothing has moved for 120 ms, at most 800 ms, so a window that is still flying in is not what the model aims at.
+- After switching apps, standard timing waits for 120 ms of quiet, up to 800 ms. [Live Mode](live-mode.md) can use a material change confirmed by later capture checks. A standalone wait or a check for a named control can credit time while the model was responding, provided the capture is current and follows any required input. A stopped task abandons pending screen waits.
 - After four turns in a row that only switched apps, with no other input and no note, the results tell the model so, once.
 - When the screen capture fails, its own thread drops the picture and closes the gate for good. The app then ends the session and Talk, and only **Start Now** begins again.
 - `inspect` adds a region cut from the original capture, because the model's overview has a long edge of 1280 pixels.
-- `Steering.swift` is an experiment with `response.steer`, tested offline only. It is off and nothing in the app uses it.
+- `Steering.swift` lets a newer speech revision update an in-flight read-only preview on the same screen. Preview traffic uses a separate subscription connection from executable commands.
 
 ## Package layout
 
@@ -65,7 +66,7 @@ flowchart TD
 | --- | --- |
 | `Sources/SkySteerApp` | Setup (`Connect OpenAI`), menu bar, explicit start of Execute, floating capsule, and Task History UI. |
 | `Sources/LiveBrain` | OpenAI Responses requests, WebSocket and HTTPS fallback, connection warm-up, action-line parser, pre-click screen/window/pixel target checks, Accessibility password-field and secure-input checks, action ledger, and input gate. |
-| `Sources/Providers` | OpenAI model verification, warm-up throttling, and OpenAI Realtime voice transcription. |
+| `Sources/Providers` | Provider configuration, model verification, warm-up throttling, local chat streaming and Apple on-device speech recognition. |
 | `Sources/MacDesktop` | macOS permissions, takeover monitoring through an event tap that passes every event on unchanged, and `CGEvent` mouse/keyboard synthesis. |
 | `Sources/SkySteerCore` | Shared domain contracts (commands, desktop/window metadata, frames, events, rejections) and static hard-line policy lists (blocked app bundle IDs and the log out and lock screen key chords). |
 
