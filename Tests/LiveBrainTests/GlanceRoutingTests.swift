@@ -1,3 +1,4 @@
+import Providers
 import SkySteerCore
 import XCTest
 @testable import LiveBrain
@@ -260,6 +261,30 @@ import XCTest
         let result = await executor.perform(try Step(line: "type abc"), context)
         XCTAssertTrue(result.ran)
         XCTAssertEqual(sink.actions, [.text("abc")])
+    }
+
+    func testIndependentSessionDoesNotOfferOrTakeDesktopLaunchShortcuts() async throws {
+        let desktop = FakeDesktop(), sink = Sink(42), server = FakeServer()
+        desktop.applicationPID = 42
+        server.reply = { request, _ in request.answer(["done"]) }
+        var options = LiveOptions()
+        options.liveMode = true
+        options.adaptiveReasoning = true
+        let brain = LiveBrain(options: options, key: PlanAccess.reference,
+                              frames: FakeFrames(makeFrame(id: 1, applicationPID: 42)),
+                              desktop: desktop, sink: sink, log: nil, onEvent: { _ in },
+                              reader: { _, _, _, _ in throw Rejection.invalid }, connect: { try server.connect() })
+        brain.start()
+        defer { brain.shutdown() }
+        brain.hear(text: "Open Safari", sent: Sent(at: nowMs(), waitMs: 40, focusReady: true))
+        let finished = await waitUntil { !brain.isTaskOpen }
+        XCTAssertTrue(finished)
+        XCTAssertTrue(desktop.opened.isEmpty && desktop.sites.isEmpty && sink.actions.isEmpty)
+        XCTAssertEqual(server.requests.count, 1)
+        let request = try XCTUnwrap(server.requests.first)
+        let instructions = try XCTUnwrap(request.body["instructions"] as? String)
+        XCTAssertFalse(instructions.contains("open_app NAME on the first line"))
+        XCTAssertTrue(instructions.contains("plan_task alone"))
     }
 
     func testIndependentSessionNeverSendsAnUnfilteredScreenToTheReader() async {
