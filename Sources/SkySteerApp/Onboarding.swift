@@ -426,6 +426,7 @@ struct PreferencesCard: View {
     @AppStorage("liveMode") private var liveMode = true
     @AppStorage("adaptiveReasoning") private var adaptiveReasoning = false
     @AppStorage("alignMenuPointer") private var alignMenuPointer = true
+    @AppStorage("followMacPointer") private var followMacPointer = false
 
     var body: some View {
         SettingsSection {
@@ -516,6 +517,7 @@ struct PreferencesCard: View {
                 }
                 if selected == nil {
                     Toggle("Use Mac pointer for desktop menus", isOn: $alignMenuPointer)
+                    Toggle("Follow my pointer between tasks", isOn: $followMacPointer)
                 }
                 Section("Independent control") {
                     ForEach(apps, id: \.processIdentifier) { app in

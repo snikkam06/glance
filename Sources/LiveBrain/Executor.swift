@@ -330,10 +330,13 @@ public extension LiveDesktop {
     func moveAside()
     /// Presentation only, after the input gate has committed the action.
     func pointerPosted(_ action: InputAction)
+    /// Pair with the matching terminal answer before displaying anything.
+    func prepareGuidance(_ marks: [ScreenMark], run: Int, frame: LiveFrame, frames: LiveFrameSource)
 }
 
 public extension LiveCapsule {
     func pointerPosted(_ action: InputAction) {}
+    func prepareGuidance(_ marks: [ScreenMark], run: Int, frame: LiveFrame, frames: LiveFrameSource) {}
 }
 
 public enum Outcome: Equatable, Sendable {
@@ -991,7 +994,7 @@ struct StepContext {
             try post(.scroll(points[0], lines: direction == .down ? amount : -amount), run: run, destination: destination)
         case .key(let chord): try post(.key(chord), run: run)
         case .type(let text): try await type(text, target: target, run: run)
-        case .listApps, .inspect, .askUser, .note, .rewriteNotes, .answer, .done, .finish, .cancelCurrentTask: break // the brain's own
+        case .listApps, .inspect, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .done, .finish, .cancelCurrentTask: break // the brain's own
         }
     }
 

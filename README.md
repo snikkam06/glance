@@ -66,6 +66,8 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 
 ## How it works
 
+**Ask Glance to point or draw.** In Full Desktop with ChatGPT, try “Circle the export button and highlight the format menu.” Glance can point with its animated cursor and draw [temporary, click-through annotations](docs/setup.md#pointing-and-drawing) that follow the page as you scroll. Ask for a 3D diagram to rotate it and select its parts in the answer card.
+
 **Live Mode** watches the chosen app or your main display locally at up to 30 frames per second during Execute. Glance can wait for a button or field to appear before continuing. Only selected images and text go to the model. There’s no continuous video upload. [Inside Live Mode →](docs/live-mode.md)
 
 **Act while speaking** lets familiar navigation commands like “Open Safari” or “Go back” start early. Longer requests can send up to two read-only previews as you speak. Switch this off in Settings if you prefer Glance to wait until you finish.
@@ -107,3 +109,5 @@ For consistent local signing, set `git config --local voicecursor.signingIdentit
 ## Credits
 
 Glance is an independent fork of [Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor). The [upstream benchmarks](docs/arena.md) describe the original app. The animated companion uses [Visi](https://github.com/joshkim456/visi), rendered locally in WebKit. [Renderer build instructions](Support/Visi/README.md) · [Visi license](Support/Assets/Visi-LICENSE.txt)
+
+The cursor’s flight, pointing and following behavior adapts [Clicky’s public overlay](https://github.com/farzaa/clicky/blob/e71105ce091d71dff4d89cf5d8d37ea1df460961/leanring-buddy/OverlayWindow.swift) by Farza. [Clicky MIT license](Support/Assets/Clicky-LICENSE.txt)

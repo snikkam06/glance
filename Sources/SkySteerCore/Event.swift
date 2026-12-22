@@ -90,12 +90,14 @@ public struct LabEvent: Sendable {
     public let changed: Double?
     public let note: String?
     public let cue: AvatarCue?
+    public let figure: [FigurePart]
     /// Action target, focused field or answer anchor, in global display points with the origin at the top left of the main display.
     public let point: CGPoint?
 
     public init(_ kind: Kind, at: TimeInterval = labNow(), run: Int, turn: Int = 0, frameID: Int? = nil,
                 verb: String? = nil, reason: Rejection? = nil, ms: Double? = nil, changed: Double? = nil,
-                note: String? = nil, point: CGPoint? = nil, cue: AvatarCue? = nil) {
+                note: String? = nil, point: CGPoint? = nil, cue: AvatarCue? = nil, figure: [FigurePart] = []) {
+        self.figure = figure
         self.cue = cue
         self.kind = kind
         self.at = at

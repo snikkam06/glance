@@ -43,7 +43,7 @@ import XCTest
 
         let expectedCommands: Set<String> = [
             "click", "drag", "scroll", "type", "key", "open_app", "wait", "move", "menu", "hold", "release",
-            "list_apps", "inspect", "note", "notes_rewrite", "answer", "ask_user", "done", "finish",
+            "list_apps", "inspect", "note", "notes_rewrite", "draw", "figure", "answer", "ask_user", "done", "finish",
             "cancel_current_task",
         ]
         XCTAssertEqual(options.profile.allowedCommands, expectedCommands)

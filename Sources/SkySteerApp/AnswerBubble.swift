@@ -1,11 +1,14 @@
 import AppKit
 import Combine
+import LiveBrain
+import SkySteerCore
 import SwiftUI
 
 /// Where the answer bubble goes. AppKit coordinates: origin at the bottom left, y grows upward.
 enum BubbleLayout {
     static let width: CGFloat = 440
     static let maxTextHeight: CGFloat = 360
+    static let figureHeight: CGFloat = 232
     /// Space between the point and the card, and between the card and the screen's edge.
     static let gap: CGFloat = 14, margin: CGFloat = 8
     /// Transparent room around the card in its window, for the shadow and the close button over the corner.
@@ -34,6 +37,31 @@ enum BubbleLayout {
         ]
         let rect = candidates.first { area.contains($0) } ?? CGRect(x: midX, y: midY, width: card.width, height: card.height)
         return Placement(card: rect)
+    }
+
+    /// Leave the card still on scroll until a target would pass underneath it.
+    /// When space is tight, minimize the area hidden by the card.
+    static func avoiding(_ obstacles: [CGRect], current: CGRect, in visible: CGRect) -> Placement {
+        guard let first = obstacles.first, obstacles.contains(where: { current.intersects($0) }) else {
+            return Placement(card: current)
+        }
+        let area = visible.insetBy(dx: margin, dy: margin)
+        let w = current.width, h = current.height
+        let x = min(max(first.midX - w / 2, area.minX), area.maxX - w)
+        let y = min(max(first.midY - h / 2, area.minY), area.maxY - h)
+        let candidates = [
+            CGPoint(x: first.maxX + gap, y: y), CGPoint(x: first.minX - gap - w, y: y),
+            CGPoint(x: x, y: first.minY - gap - h), CGPoint(x: x, y: first.maxY + gap),
+            CGPoint(x: area.minX, y: area.maxY - h), CGPoint(x: area.maxX - w, y: area.maxY - h),
+            CGPoint(x: area.minX, y: area.minY), CGPoint(x: area.maxX - w, y: area.minY)
+        ].map { CGRect(origin: $0, size: current.size) }.filter { area.contains($0) }
+        func overlap(_ card: CGRect) -> CGFloat {
+            obstacles.reduce(0) { total, rect in
+                let part = card.intersection(rect)
+                return total + part.width * part.height
+            }
+        }
+        return Placement(card: ([current] + candidates).min { overlap($0) < overlap($1) } ?? current)
     }
 
     /// Under the capsule, for an answer about nothing on the screen.
@@ -70,6 +98,7 @@ enum BubbleStyle {
 
 @MainActor final class BubbleModel: ObservableObject {
     @Published var text = ""
+    @Published var figure: [FigurePart] = []
     /// The pointer is over the card or its close button.
     @Published var hovering = false
 }
@@ -132,7 +161,14 @@ struct AnswerBubbleView: View {
     private var card: some View {
         let shape = RoundedRectangle(cornerRadius: BubbleStyle.radius, style: .continuous)
         return ScrollView {
-            AnswerCard(text: bubble.text)
+            VStack(spacing: 0) {
+                if !bubble.figure.isEmpty {
+                    FigureView(parts: bubble.figure)
+                        .frame(width: 400, height: BubbleLayout.figureHeight)
+                        .padding(.top, BubbleStyle.padding.top)
+                }
+                AnswerCard(text: bubble.text)
+            }
         }
         .frame(width: BubbleLayout.width)
         .frame(maxHeight: BubbleLayout.maxTextHeight + BubbleStyle.padding.top + BubbleStyle.padding.bottom)
@@ -145,7 +181,7 @@ struct AnswerBubbleView: View {
                 .accessibilityHidden(true)
         }
         .contextMenu { Button("Copy", action: copy) }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: bubble.figure.isEmpty ? .combine : .contain)
         .accessibilityLabel("Answer")
         .accessibilityValue(bubble.text)
         .accessibilityAction(named: "Copy", copy)
@@ -211,13 +247,16 @@ final class BubblePanel: NSPanel {
     private let model: AppModel
     private let state: HUDController
     private let capsule: () -> CGRect
+    private let guidance: AnswerGuidance
+    private var card = CGRect.zero
     private let bubble = BubbleModel()
     private let panel: BubblePanel
     private var watches: Set<AnyCancellable> = []
     /// The run whose answer the user closed. It is not shown again.
     private var closedRun: Int?
 
-    init(model: AppModel, state: HUDController, capsule: @escaping () -> CGRect) {
+    init(model: AppModel, state: HUDController, guidance: AnswerGuidance, capsule: @escaping () -> CGRect) {
+        self.guidance = guidance
         (self.model, self.state, self.capsule) = (model, state, capsule)
         panel = BubblePanel(contentRect: CGRect(x: 0, y: 0, width: BubbleLayout.width, height: 120),
                             styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
@@ -233,8 +272,12 @@ final class BubblePanel: NSPanel {
         panel.setAccessibilityLabel("Glance answer")
         let view = AnswerBubbleView(bubble: bubble, copy: { [weak self] in self?.copy() }, close: { [weak self] in self?.close() })
         panel.contentViewController = NSHostingController(rootView: view.modifier(VisiTheme(colors: state.colors)))
-        model.$hud.combineLatest(model.$mode).receive(on: RunLoop.main)
-            .sink { [weak self] hud, mode in self?.update(hud: hud, live: mode == .live) }
+        model.$hud.removeDuplicates().combineLatest(model.$mode).receive(on: RunLoop.main)
+            .sink { [weak self] hud, mode in
+                guard let self, hud == model.hud, mode == model.mode else { return }
+                if !hud.isActive && hud.run == 0 { closedRun = nil }
+                update(hud: hud, live: mode == .live)
+            }
             .store(in: &watches)
     }
 
@@ -250,17 +293,37 @@ final class BubblePanel: NSPanel {
 
     private func update(hud: HUDState, live: Bool) {
         guard live, hud.phase == .answered, let text = hud.detail, closedRun != hud.run else {
+            guidance.dismiss()
             panel.orderOut(nil)
             bubble.hovering = false
+            if !bubble.figure.isEmpty { bubble.figure = [] }
             state.answerOpen = false
             return
         }
+        bubble.figure = hud.figure
         show(text, anchor: hud.anchor)
+        guidance.open(run: hud.run)
+    }
+
+    func avoid(_ marks: [ScreenMark]) {
+        guard !bubble.hovering, let main = NSScreen.screens.first else { return }
+        let visible = main.visibleFrame
+        let height = main.frame.height
+        func flip(_ box: CGRect) -> CGRect {
+            CGRect(x: box.minX, y: height - box.maxY, width: box.width, height: box.height)
+        }
+        let captions = AnnotationLayout.captions(marks, visible: flip(visible)).compactMap { $0 }
+        let obstacles = marks.map { AnnotationLayout.bounds($0).insetBy(dx: -8, dy: -8) }
+            + captions + marks.map { CGRect(origin: $0.target, size: .zero).insetBy(dx: -48, dy: -48) }
+        let next = BubbleLayout.avoiding(obstacles.map(flip) + [capsule()], current: card, in: visible)
+        guard next.card != card else { return }
+        card = next.card
+        panel.setFrame(next.frame, display: true)
     }
 
     private func show(_ text: String, anchor: CGPoint?) {
         bubble.text = text
-        let size = Self.cardSize(text)
+        let size = Self.cardSize(text, hasFigure: !bubble.figure.isEmpty)
         let main = NSScreen.screens.first
         let placement: BubbleLayout.Placement
         if let anchor, let main {
@@ -271,16 +334,18 @@ final class BubblePanel: NSPanel {
             let visible = (NSScreen.main ?? main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
             placement = BubbleLayout.place(size, below: capsule(), in: visible)
         }
+        card = placement.card
         panel.setFrame(placement.frame, display: true)
         panel.orderFrontRegardless()
         state.answerOpen = true
     }
 
     /// How big the card is, without the room around it. Long answers stop at the height where they start to scroll.
-    static func cardSize(_ text: String) -> CGSize {
+    static func cardSize(_ text: String, hasFigure: Bool = false) -> CGSize {
         let host = NSHostingController(rootView: AnswerCard(text: text))
         let height = host.sizeThatFits(in: CGSize(width: BubbleLayout.width, height: 10_000)).height
+        let illustration = hasFigure ? BubbleLayout.figureHeight + BubbleStyle.padding.top : 0
         let most = BubbleLayout.maxTextHeight + BubbleStyle.padding.top + BubbleStyle.padding.bottom
-        return CGSize(width: BubbleLayout.width, height: ceil(min(height, most)))
+        return CGSize(width: BubbleLayout.width, height: ceil(min(height + illustration, most)))
     }
 }

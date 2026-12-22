@@ -65,6 +65,16 @@ Ask about what is on the screen, such as "Summarize this page", and the answer a
 
 **Done** means that a picture taken after the last step, or the text field itself, showed the result. Otherwise the status under the capsule says **No Action**, **Unconfirmed**, **Question**, or **Failed** and why. Hover over **Unconfirmed** to see the explanation and **Continue**. Only **Done** goes away by itself, after 2 seconds. The final look only looks: it never sends input.
 
+## Pointing and drawing
+
+In **Full Desktop** with ChatGPT, ask about something visible on the main display. Try “Point to the Share button without clicking it” or “Highlight the total and draw an arrow to the tax amount.” The cursor flies to the first target and returns after three seconds. The answer can include up to five marks. Rings, highlights, arrows and lines can have short labels. A sketch can connect up to 24 points. The graphics let clicks through and leave the document unchanged. Execute is still active and can send real input for other commands.
+
+For a rotatable illustration, try “Show a rocket in 3D and label the parts.” Drag the model in the answer card to rotate it and click a part to see its label. These are schematic illustrations assembled locally from up to 16 boxes, ellipsoids, cylinders and cones. No external model files, photos or scripts are loaded.
+
+Close the answer to clear its marks. A new task, switching apps or Spaces, or **End Session** clears the desktop marks too. Glance uses the existing capture on this Mac to follow individual targets while the answer is open. It sends no extra images for tracking. Rapid scrolling, repeated patterns, layout changes or lost targets can make marks disappear or shift. Ask again on the new view. Independent control and the local model do not show these overlays.
+
+For a companion between tasks, enable **Settings → Work in → Follow my pointer between tasks** before starting Full Desktop. This is off by default. macOS **Reduce Motion** skips cursor travel and shows the finished drawings immediately.
+
 ## Known limits
 
 - **Hands-free hears the room.** With music, a video or other people talking nearby, it can still take their words for an instruction; use the talk key there.

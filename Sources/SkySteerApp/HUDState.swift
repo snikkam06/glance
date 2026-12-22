@@ -28,6 +28,7 @@ struct HUDState: Equatable {
     private(set) var routineDetail = false
     /// Where the answer in `detail` points, in global display points. Only while `phase` is `answered`.
     private(set) var anchor: CGPoint?
+    private(set) var figure: [FigurePart] = []
     /// Highest run seen. Events from older runs are late and ignored.
     private(set) var run = 0
     /// A Failed or Stopped card that Listening covers while the microphone hears something. Done is not kept: it
@@ -118,6 +119,7 @@ struct HUDState: Equatable {
         case .answered:
             set(.answered, event.note)
             anchor = event.point
+            figure = event.figure
         case .failed:
             // The note of a failed request names its kind, such as a refused key. It is fixed text, never the server's.
             let kind = event.reason == .modelFailed || event.reason == .stuck ? event.note : nil
@@ -164,6 +166,7 @@ struct HUDState: Equatable {
         self.phase = phase
         self.detail = detail
         anchor = nil
+        figure = []
         covered = nil
     }
 }

@@ -15,6 +15,7 @@ struct GlanceMotion {
         var ripple: Double?
         var opacity = 1.0
         var scale = 1.0
+        var tilt = 0.0
     }
 
     private var start: CGPoint
@@ -24,6 +25,7 @@ struct GlanceMotion {
     private var visibleUntil = 0.0
     private var pressed: Double?
     private var dragging = false
+    private var pointing = false
     private var pendingReturn: (home: CGPoint, time: Double)?
     private var returning = false
     private var paused = false
@@ -34,6 +36,30 @@ struct GlanceMotion {
         end = home
         began = now
         self.reduced = reduced
+    }
+
+    /// Display-only guidance. Fly from the capsule, linger beside the target,
+    /// then return. A tracked scroll updates the destination without replaying the flight.
+    mutating func point(at target: CGPoint, home: CGPoint, now: Double) {
+        if pointing {
+            if now < visibleUntil { end = target }
+            return
+        }
+        self = GlanceMotion(home: home, now: now, reduced: reduced)
+        pointing = true
+        end = target
+        duration = reduced ? 0 : min(max(hypot(end.x - start.x, end.y - start.y) / 2000, 0.28), 0.68)
+        visibleUntil = now + duration + 3
+        pendingReturn = (home, visibleUntil)
+    }
+
+    /// Clicky's companion sits 35 points across and 25 down from the pointer.
+    /// Reverse the offset at the edges so the user's cursor remains unobstructed.
+    static func companion(at mouse: CGPoint, screen: CGRect) -> CGPoint? {
+        guard screen.contains(mouse) else { return nil }
+        let x = mouse.x - screen.minX, y = screen.maxY - mouse.y
+        return CGPoint(x: x + (x > screen.width - 70 ? -35 : 35),
+                       y: y + (y > screen.height - 60 ? -25 : 25))
     }
 
     mutating func post(_ action: InputAction, now: Double) {
@@ -48,6 +74,7 @@ struct GlanceMotion {
         case .key, .text: return
         }
         pendingReturn = nil
+        pointing = false
         if !tracking { dragging = false }
         // Repeated input at the same target renews the hold without restarting travel.
         defer { visibleUntil = max(now, began + duration) + Self.minimumVisibility }
@@ -83,6 +110,29 @@ struct GlanceMotion {
         pressed = nil
     }
 
+    // Adapted from Farza's Clicky, OverlayWindow.swift (e71105ce), MIT.
+    // See Support/Assets/Clicky-LICENSE.txt. Sample the flight by elapsed time so
+    // a missed refresh never delays arrival or affects the real input path.
+    private func arc(_ progress: Double) -> Frame {
+        if progress >= 1 { return Frame(tip: end) }
+        let dx = end.x - start.x, dy = end.y - start.y
+        let arcHeight = min(hypot(dx, dy) * 0.2, 80)
+        let control = CGPoint(x: (start.x + end.x) / 2, y: max(0, (start.y + end.y) / 2 - arcHeight))
+        let t = progress * progress * (3 - 2 * progress)
+        let u = 1 - t
+        let tip = CGPoint(x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+                          y: u * u * start.y + 2 * u * t * control.y + t * t * end.y)
+        let tangentX = 2 * u * (control.x - start.x) + 2 * t * (end.x - control.x)
+        let tangentY = 2 * u * (control.y - start.y) + 2 * t * (end.y - control.y)
+        let length = max(1, hypot(tangentX, tangentY))
+        let pulse = sin(progress * .pi)
+        var pose = Frame(tip: tip)
+        pose.gaze = CGPoint(x: tangentX / length * 2, y: tangentY / length * 2)
+        pose.tilt = 18 * tangentX / length * pulse
+        pose.scale = 1 + 0.18 * pulse
+        return pose
+    }
+
     func frame(at now: Double) -> Frame? {
         if let pending = pendingReturn, now >= pending.time {
             var flight = self
@@ -95,7 +145,7 @@ struct GlanceMotion {
         if (paused || returning) && t >= 1 { return nil }
         let dx = end.x - start.x, dy = end.y - start.y
         let progress = 1 - pow(1 - t, 3)
-        var result = Frame(tip: CGPoint(x: start.x + dx * progress, y: start.y + dy * progress))
+        var result = pointing && !paused ? arc(t) : Frame(tip: CGPoint(x: start.x + dx * progress, y: start.y + dy * progress))
         if paused {
             result.eyelid = 0.16
             result.opacity = 1 - t * t
@@ -103,11 +153,12 @@ struct GlanceMotion {
         }
         if returning {
             result.opacity = 1 - t * t
-            result.scale = 1 - 0.82 * t
+            result.scale *= 1 - 0.82 * t
         }
         if dragging { result.eyelid = 0.48 }
         guard !reduced else { return result }
         if t < 1 {
+            if pointing { return result }
             let distance = max(1, hypot(dx, dy))
             result.gaze = CGPoint(x: dx / distance * 2, y: dy / distance * 2)
         } else if !dragging {
@@ -168,6 +219,7 @@ struct GlanceGlyph: View {
             }
             .frame(width: 32, height: 32)
             .scaleEffect(x: pose.scale * (1 + 0.1 * pose.squash), y: pose.scale * (1 - 0.2 * pose.squash), anchor: .topLeading)
+            .rotationEffect(.degrees(pose.tilt), anchor: .topLeading)
             .scaleEffect(x: flipX ? -1 : 1, y: flipY ? -1 : 1, anchor: .topLeading)
             .shadow(color: .black.opacity(0.34), radius: 2, y: 1.5)
         }
@@ -187,6 +239,9 @@ struct GlanceGlyph: View {
 
     private var motion: GlanceMotion?
     private var timer: Timer?
+    private var following = false
+    private var lastMouseTarget: CGPoint?
+    private var guideTip: (point: CGPoint, flipX: Bool, flipY: Bool)?
     private var lastDraw = -Double.infinity
     private let colors: VisiColors
     private let panel: NSPanel
@@ -216,7 +271,36 @@ struct GlanceGlyph: View {
 
     deinit { timer?.invalidate() }
 
+    func followMouse(_ enabled: Bool) {
+        guard enabled != following else { return }
+        hide()
+        guard enabled else { return }
+        following = true
+        draw()
+        startTimer()
+    }
+
+    func point(at target: CGPoint, home: CGPoint, first: Bool) {
+        // The locator stays on the exact pixel. Keep the glyph just outside it,
+        // facing inward at an edge, as in Clicky's startNavigatingToElement.
+        guard let screen = NSScreen.screens.first else { return }
+        let flipX = target.x + 8 > screen.frame.width - GlanceGlyph.inset
+        let flipY = target.y + 12 > screen.frame.height - GlanceGlyph.inset
+        let tip = CGPoint(x: target.x + (flipX ? -8 : 8), y: target.y + (flipY ? -12 : 12))
+        if first {
+            followMouse(false)
+            motion = GlanceMotion(home: home, now: now, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
+        guard motion != nil else { return }
+        guideTip = (tip, flipX, flipY)
+        motion?.point(at: tip, home: home, now: now)
+        draw()
+        startTimer()
+    }
+
     func post(_ action: InputAction, home: CGPoint) {
+        followMouse(false)
+        guideTip = nil
         if motion == nil {
             motion = GlanceMotion(home: home, now: now, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         }
@@ -229,7 +313,7 @@ struct GlanceGlyph: View {
     }
 
     private func startTimer() {
-        guard timer == nil, motion != nil else { return }
+        guard timer == nil, motion != nil || following else { return }
         let tick = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.draw(tick: true) }
         }
@@ -238,6 +322,7 @@ struct GlanceGlyph: View {
     }
 
     func finish(home: CGPoint, pause: Bool) {
+        if following { return hide() }
         motion?.finish(home: home, pause: pause, now: now)
         draw()
         // A still cursor has no animation timer. Its brief hold also needs to expire.
@@ -245,7 +330,10 @@ struct GlanceGlyph: View {
     }
 
     func hide() {
-        guard motion != nil || timer != nil else { return }
+        guard motion != nil || timer != nil || following else { return }
+        following = false
+        guideTip = nil
+        lastMouseTarget = nil
         timer?.invalidate()
         timer = nil
         motion = nil
@@ -254,17 +342,36 @@ struct GlanceGlyph: View {
 
     private func draw(tick: Bool = false) {
         let time = now
-        guard let pose = motion?.frame(at: time), let screen = NSScreen.screens.first else { return hide() }
-        if tick, pose.gaze == .zero, pose.ripple == nil, pose.opacity == 1, pose.eyelid == 1,
+        var moved = false
+        guard let screen = NSScreen.screens.first else { return hide() }
+        if following {
+            guard let target = GlanceMotion.companion(at: NSEvent.mouseLocation, screen: screen.frame) else {
+                if lastMouseTarget != nil { panel.orderOut(nil) }
+                lastMouseTarget = nil
+                motion = nil
+                return
+            }
+            if motion == nil {
+                motion = GlanceMotion(home: target, now: time, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            }
+            if lastMouseTarget != target {
+                moved = true
+                lastMouseTarget = target
+                motion?.post(.move(target), now: time)
+            } else if motion?.reduced == true { return }
+        }
+        guard let pose = motion?.frame(at: time) else { return hide() }
+        if tick, !moved, pose.gaze == .zero, pose.ripple == nil, pose.opacity == 1, pose.eyelid == 1,
            time - lastDraw < 1 / 15 { return }
         lastDraw = time
         let origin = CGPoint(x: pose.tip.x - GlanceGlyph.inset,
                              y: screen.frame.maxY - pose.tip.y + GlanceGlyph.inset - GlanceGlyph.side)
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
         // Keep the tip and click ripple at the posted point. Only the body faces inward.
+        let settled = guideTip?.point == pose.tip ? guideTip : nil
         host.rootView = GlanceGlyph(pose: pose, palette: colors.palette,
-                                    flipX: pose.tip.x > screen.frame.width - GlanceGlyph.inset,
-                                    flipY: pose.tip.y > screen.frame.height - GlanceGlyph.inset)
+                                    flipX: settled?.flipX ?? (pose.tip.x > screen.frame.width - GlanceGlyph.inset),
+                                    flipY: settled?.flipY ?? (pose.tip.y > screen.frame.height - GlanceGlyph.inset))
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 }

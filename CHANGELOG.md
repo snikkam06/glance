@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [Pointing and drawing](docs/setup.md#pointing-and-drawing) for Full Desktop answers. Glance can point, circle, highlight and label on-screen targets, sketch paths, track scrolling locally and optionally follow your pointer between tasks. Answers can include rotatable 3D diagrams with selectable labels. The cursor motion adapts Farza’s MIT-licensed Clicky overlay.
+
 - **First action** in Live Performance measures when Glance sends the first input. Task History includes local launches and shows when navigation started before the final transcript.
 - [Independent control](docs/setup.md#work-in-one-app) lets Glance use an app’s in-window menus while you type and move the mouse in another app. Choose a running app under **Settings → Work in**. **App preview** shows its temporary display and **End Session** returns its windows.
 - [Adaptive reasoning](docs/live-mode.md#adaptive-reasoning) for ChatGPT sessions. Simple actions keep the selected effort. For complex tasks the model can plan, retain a brief, review the result and request targeted fixes. Long tasks can run a text-only strategy check alongside execution without scheduled review pauses. Uncertain results get a fresh check, and the capsule keeps the reason and Continue visible if work cannot proceed. Live Performance counts planning and review turns. Task History shows the reasoning phase and compares outgoing and returned speeds.

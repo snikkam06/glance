@@ -936,7 +936,8 @@ public struct Sent: Sendable {
 
     /// How a reply ended the task.
     private enum Ending {
-        case done(String?), unverified(String), stuck(String), asked(String), answered(String, CGPoint?)
+        case done(String?), unverified(String), stuck(String), asked(String)
+        case answered(String, CGPoint?, [ScreenMark], [FigurePart], LiveFrame)
         var isCompletion: Bool {
             switch self {
             case .done, .answered: return true
@@ -948,12 +949,20 @@ public struct Sent: Sendable {
     private func conclude(_ ending: Ending) {
         func quoted(_ text: String?) -> String { text.flatMap { $0.isEmpty ? nil : " The model replied: “\($0)”" } ?? "" }
         switch ending {
-        case .answered(let text, let point):
+        case .answered(let text, let point, let marks, let figure, let frame):
+            // Only an accepted final answer owns an overlay. Speculation, superseded
+            // turns and the private display must never point into the user's desktop.
+            if !marks.isEmpty, gate.isCurrent(run), !ended.contains(run), desktop.applicationPID == nil,
+               !desktop.secureInput, !LiveHardLines.isBlocked(bundleID: desktop.frontApp()?.bundleID),
+               desktop.display() == frame.geometry.display {
+                desktop.capsule?.prepareGuidance(marks, run: run, frame: frame, frames: frames)
+            }
             interrupted = nil
             taskLog?.write("answer_given", ["text_length": text.count, "notes_length": ledger.notesLength, "confirmed": point != nil])
             // Keep the answer beside the visible capsule when its subject
             // is on the independent display.
-            end(run, LabEvent(.answered, run: run, note: text, point: desktop.applicationPID == nil ? point : nil))
+            end(run, LabEvent(.answered, run: run, note: text, point: desktop.applicationPID == nil ? point : nil,
+                              figure: gate.isCurrent(run) ? figure : []))
         case .asked(let question):
             askedQuestion = question
             keep("You asked the user: " + question)
@@ -1077,6 +1086,7 @@ public struct Sent: Sendable {
     private nonisolated static let independentFocus = """
      Independent control. Only the selected app's windows are visible. The user may be working in another app. \
     Use visible in-app controls and menus. Stay within this app. Do not switch apps, use the system menu bar, or rely on the Mac pointer. \
+    Give visual guidance in words only. Drawing is unavailable here. \
     Hover a visible submenu parent and inspect the next image before selecting a child. \
     If the parent still shows a submenu arrow and no children opened, click that parent once. Never guess a hidden item.
     """
@@ -1244,6 +1254,8 @@ public struct Sent: Sendable {
         pacing.menu = menu
         var lineCount = 0, skipped = 0, refused = false, wokeUp = false, heldUp = false, noted = false, invalid: String?
         var receivedCue = false, observationBoundary = false
+        var marks: [ScreenMark] = []
+        var figure: [FigurePart] = []
         var switched = false, worked = false
         /// The last line was a wait that ended early while an app was opening. Only a key goes on after it.
         var cutShort = false, onlyWaits = true
@@ -1280,7 +1292,17 @@ public struct Sent: Sendable {
                 if gate.isCurrent(run) { emit(LabEvent(.avatar, run: run, turn: turn, cue: cue)) }
                 continue
             }
-            if commands == commandLimit { results.append("only \(commands) commands run per turn"); break }
+            if commands + marks.count >= commandLimit { results.append("only \(commandLimit) commands run per turn"); break }
+            // Once drawing begins, the rest of this reply can never dispatch input,
+            // including conditional clicks or planning directives. Incomplete drawings
+            // count as empty replies so they cannot indefinitely extend a task.
+            if !marks.isEmpty || !figure.isEmpty {
+                guard let name = Step.knownName(in: line),
+                      name == "answer" || name == "cancel_current_task" || (name == "draw" && figure.isEmpty) else {
+                    results.append("Illustrations must end with answer. No drawing was shown.")
+                    break
+                }
+            }
             if cutShort {
                 guard (try? Step(line: line))?.command.usesKeyboard == true else {
                     wokeUp = true
@@ -1381,7 +1403,7 @@ public struct Sent: Sendable {
                 // conditional click, or smuggle additional actions through notes.
                 switch step.command {
                 case .cancelCurrentTask, .askUser, .finish: break
-                case .answer, .done:
+                case .answer, .draw, .figure, .done:
                     if ledger.work.stage != .reviewing { ending = .unverified("The planning step was incomplete.") }
                 default: ending = .unverified("I paused because the check tried to change the screen. That input was blocked.")
                 }
@@ -1421,6 +1443,27 @@ public struct Sent: Sendable {
                 isCancelled = pending.isEmpty && !stopRequested && !speaking && gate.isCurrent(run)
                 recorder?.record("command", task: taskCount, ["request": turn, "name": step.name, "args": step.command.recorded,
                                                               "result": isCancelled ? "cancelled" : "ignored"])
+            case .figure(let parts):
+                guard lineCount == 1, commandLimit >= 2 else {
+                    results.append("Use figure as the first line, followed only by answer.")
+                    break
+                }
+                figure = parts
+                recorder?.record("command", task: taskCount, ["request": turn, "name": step.name,
+                                                              "args": step.command.recorded, "result": "pending"])
+                continue
+            case .draw(let kind, let from, let to, let label, let via):
+                let vertices = via.compactMap { frame.geometry.point($0.x, $0.y) }
+                guard desktop.applicationPID == nil, lineCount == marks.count + 1, marks.count + 1 < commandLimit,
+                      vertices.count == via.count,
+                      let start = frame.geometry.point(from.x, from.y), let end = frame.geometry.point(to.x, to.y) else {
+                    results.append("Use draw only on Full Desktop, within the current image, in a reply of 1–5 drawings followed by answer.")
+                    break
+                }
+                marks.append(ScreenMark(kind: kind, start: start, end: end, label: label, via: vertices))
+                recorder?.record("command", task: taskCount, ["request": turn, "name": step.name,
+                                                              "args": step.command.recorded, "result": "pending"])
+                continue
             case .note(let text), .rewriteNotes(let text):
                 commands += 1
                 noted = true
@@ -1475,7 +1518,11 @@ public struct Sent: Sendable {
                     // the capsule and keeps them.
                     let point = at.flatMap { frame.geometry.point($0.x, $0.y) }
                     let reply = at != nil && point == nil ? "\(Self.number(at!.x)) \(Self.number(at!.y)) \(text)" : text
-                    ending = .answered(short(reply, 2000), point)
+                    if marks.isEmpty, let point {
+                        marks.append(ScreenMark(kind: .point, start: point, end: point))
+                    }
+                    if !marks.isEmpty, desktop.frontApp()?.pid != front?.pid { marks.removeAll() }
+                    ending = .answered(short(reply, 2000), point, marks, figure, frame)
                     recorder?.record("command", task: taskCount, ["request": turn, "name": step.name, "args": step.command.recorded, "result": "answered"])
                 default:
                     let remark = line.split(separator: " ", maxSplits: 1).dropFirst().first.map { short(String($0)) }
