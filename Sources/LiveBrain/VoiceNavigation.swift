@@ -99,11 +99,27 @@ enum VoiceNavigation: Equatable {
         }
     }
 
-    static func parse(_ text: String) -> Route {
+    /// Outside incremental speech, only handle a whole, explicitly named
+    /// destination. Relative actions and corrections need the task context.
+    static func directLaunch(_ text: String) -> Route? {
+        guard text.utf8.count <= 160, !text.contains(where: \.isNewline) else { return nil }
+        let route = parse(text, allowCorrection: false)
+        guard route.complete, let first = route.actions.first else { return nil }
+        switch first {
+        case .app(let name):
+            if route.actions.count == 1 { return route }
+            guard route.actions.count == 2, browserIDs[name] != nil, case .site = route.actions[1] else { return nil }
+            return route
+        case .site: return route.actions.count == 1 ? route : nil
+        default: return nil
+        }
+    }
+
+    static func parse(_ text: String, allowCorrection: Bool = true) -> Route {
         var words = normalize(text)
         if words.hasPrefix("please ") { words.removeFirst(7) }
         // Only a correction of a recognized launch can supply an abbreviated replacement.
-        for marker in [" no actually ", " actually ", " no "] {
+        for marker in [" no actually ", " actually ", " no "] where allowCorrection {
             let pair = words.components(separatedBy: marker)
             if pair.count == 2, case .app = command(pair[0]) {
                 words = apps[pair[1]] == nil ? pair[1] : "open " + pair[1]

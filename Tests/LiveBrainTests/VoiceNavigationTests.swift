@@ -1,5 +1,6 @@
 import XCTest
 import SkySteerCore
+import Providers
 @testable import LiveBrain
 
 @MainActor final class VoiceNavigationTests: XCTestCase {
@@ -229,5 +230,138 @@ import SkySteerCore
         try await finish("Open Safari")
         XCTAssertEqual(server.requests.count, 2)
         XCTAssertEqual(desktop.opened, ["Safari"])
+    }
+}
+
+@MainActor final class DirectLaunchTests: XCTestCase {
+    private let desktop = FakeDesktop(), events = Collector(), server = FakeServer(), metrics = LivePerformance()
+
+    private func start(live: Bool = true, key: String = PlanAccess.reference,
+                       sink: any InputSink = RecordingSink(), log: LiveRunLog? = nil) -> LiveBrain {
+        let server = server
+        server.reply = { request, _ in request.answer(["done"]) }
+        var options = LiveOptions()
+        options.liveMode = live
+        let brain = LiveBrain(options: options, key: key, frames: FakeFrames(makeFrame(id: 1)), desktop: desktop,
+                              sink: sink, log: log, onEvent: events.add, reader: { _, _, _, _ in throw Rejection.invalid },
+                              connect: { try server.connect() }, performance: metrics)
+        brain.start()
+        return brain
+    }
+
+    private func finish(_ brain: LiveBrain, line: UInt = #line) async {
+        let ended = await waitUntil { !brain.isTaskOpen }
+        XCTAssertTrue(ended, line: line)
+    }
+
+    func testOnlyCompleteNamedLaunchesQualify() {
+        XCTAssertEqual(VoiceNavigation.directLaunch("Please open Notes.")?.actions, [.app("Notes")])
+        XCTAssertEqual(VoiceNavigation.directLaunch("Open Safari and visit Google")?.actions,
+                       [.app("Safari"), .site("https://www.google.com/")])
+        for words in ["Open Notes and edit this", "Open Notes and", "Open Notes and visit Google",
+                      "Open Safari, actually Chrome", "Open Safari\nand go back", "Go back", "New tab",
+                      "Open https://example.org", "Open Terminal", "Open Safari and go to Google then click"] {
+            XCTAssertNil(VoiceNavigation.directLaunch(words), words)
+        }
+    }
+
+    func testTypedLaunchAvoidsRequestAndRetainsContext() async throws {
+        let brain = start()
+        defer { brain.shutdown() }
+        desktop.front = (42, "com.apple.Safari")
+        brain.hear(text: "Open Safari and visit Google", sent: Sent(at: nowMs(), waitMs: 40, focusReady: true))
+        await finish(brain)
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertEqual(desktop.sites.map { $0.0.host }, ["www.google.com"])
+        XCTAssertEqual(desktop.sites.first?.1, "com.apple.Safari")
+        XCTAssertEqual(metrics.localActions, 2)
+        XCTAssertTrue(server.requests.isEmpty)
+        XCTAssertEqual(events.kinds().last, .finished)
+        brain.submit("Find the search field there")
+        await finish(brain)
+        let next = try XCTUnwrap(server.requests.first)
+        XCTAssertTrue(next.text.contains("Already dispatched locally"))
+        XCTAssertTrue(next.text.contains("Open Safari and visit Google"))
+        XCTAssertEqual(desktop.opened, ["Safari"])
+    }
+
+    func testFinalOnlyLaunchWaitsForFinalAndSkipsModel() async throws {
+        let brain = start()
+        defer { brain.shutdown() }
+        let ticket = brain.gate.advance(held: true)
+        brain.holdForSpeech(ticket: ticket)
+        XCTAssertTrue(desktop.opened.isEmpty && server.requests.isEmpty)
+        let next = try XCTUnwrap(brain.gate.advance(from: ticket, accept: true))
+        brain.hearVoice("Open Notes", ticket: next, original: ticket, enabled: false)
+        await finish(brain)
+        XCTAssertEqual(desktop.opened, ["Notes"])
+        XCTAssertTrue(server.requests.isEmpty)
+    }
+
+    func testUnconfirmedFocusNonLiveAndNonPlanRequestsKeepModelPath() async {
+        for (live, key, ready) in [(true, PlanAccess.reference, false), (false, PlanAccess.reference, true),
+                                   (true, "offline", true)] {
+            let brain = start(live: live, key: key)
+            brain.hear(text: "Open Notes", sent: Sent(at: nowMs(), waitMs: 40, focusReady: ready))
+            await finish(brain)
+            brain.shutdown()
+        }
+        XCTAssertEqual(server.requests.count, 3)
+        XCTAssertTrue(desktop.opened.isEmpty)
+    }
+
+    func testNoLaunchFromAnUnsafeSurfaceOrWithoutMonitoring() async {
+        let brain = start()
+        defer { brain.shutdown() }
+        desktop.focused = known("Secret", isPassword: true)
+        brain.submit("Open Notes")
+        await finish(brain)
+        desktop.focused = known("Field")
+        desktop.secureInput = true
+        brain.submit("Visit Google")
+        await finish(brain)
+        desktop.secureInput = false
+        desktop.front = (42, "com.apple.keychainaccess")
+        brain.submit("Open Notes")
+        await finish(brain)
+        desktop.front = (42, "com.example.editor")
+        let sink = MonitoredSink()
+        sink.listening = false
+        let unmonitored = start(sink: sink)
+        defer { unmonitored.shutdown() }
+        unmonitored.submit("Open Notes")
+        await finish(unmonitored)
+        XCTAssertTrue(desktop.opened.isEmpty && desktop.sites.isEmpty)
+        XCTAssertEqual(events.events.last?.reason, .listeningLost)
+    }
+
+    func testCorrectionInterruptsLaunchWaitAndRetainsTheReceipt() async throws {
+        let brain = start()
+        defer { brain.shutdown() }
+        desktop.afterOpening = { try await Task.sleep(for: .seconds(10)) }
+        brain.submit("Open Safari and visit Google")
+        let launched = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(launched)
+        brain.submit("Open Notes")
+        await finish(brain)
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertTrue(desktop.sites.isEmpty)
+        XCTAssertEqual(server.requests.count, 1)
+        let next = try XCTUnwrap(server.requests.first)
+        XCTAssertTrue(next.text.contains("New words from the user: Open Notes"))
+        XCTAssertTrue(next.text.contains("Already dispatched locally in this utterance: open Safari"))
+    }
+
+    func testTakeoverBeforeCommitAndContinueNeverExecuteTheOldLaunch() async throws {
+        let brain = start()
+        defer { brain.shutdown() }
+        desktop.beforeOpening = { [weak brain] in brain?.stopTask(.takeoverEscape) }
+        brain.submit("Open Safari and visit Google")
+        await finish(brain)
+        XCTAssertTrue(brain.canContinue)
+        brain.continueTask()
+        await finish(brain)
+        XCTAssertEqual(server.requests.count, 1)
+        XCTAssertTrue(desktop.opened.isEmpty && desktop.sites.isEmpty)
     }
 }

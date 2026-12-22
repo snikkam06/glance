@@ -82,6 +82,7 @@ public struct Sent: Sendable {
     private var pending: [Words] = []
     private var flights: [Int: VoiceFlight] = [:]
     private var finalFlights: [Int: VoiceFlight] = [:]
+    private var navigating: Task<Void, Never>?
     private let wake = AsyncStream<Void>.makeStream()
     private var taskOpen = false, stopRequested = false, speaking = false
     /// The ticket of the newest words taken in. A stop from before it is about something older.
@@ -675,6 +676,7 @@ public struct Sent: Sendable {
 
     private func replan(_ reason: String) {
         advice.cancel()
+        navigating?.cancel()
         // The last reply may already be complete while the next screen is settling.
         chain = nil
         guard streaming else { return }
@@ -762,18 +764,32 @@ public struct Sent: Sendable {
             // A capture that has stalled hands out the old picture again. That one shows nothing of what was sent.
             let isNew = lastInputAt.map { frame.capturedAt > $0 || frames.checkedAt >= $0 + options.settle } ?? true
             if isNew { unseen = [] }
-            let voice = pending.compactMap { words in finalFlights.removeValue(forKey: words.utterance).map { (words, $0) } }
             let standalone = first && pending.count == 1 && interrupted == nil
+            let navigation = pending.compactMap { words -> (Words, VoiceFlight, VoiceNavigation.Route)? in
+                if let flight = finalFlights.removeValue(forKey: words.utterance) {
+                    return (words, flight, VoiceNavigation.parse(words.text))
+                }
+                // A typed Send or final-only voice command can use the same
+                // checked launch path. Never consume the prefix of a longer task.
+                guard standalone, options.liveMode, options.provider == .openAI, key == PlanAccess.reference,
+                      desktop.applicationPID == nil, words.sent?.focusReady != false,
+                      let route = VoiceNavigation.directLaunch(words.text) else { return nil }
+                return (words, newFlight(words.utterance), route)
+            }
             if !pending.isEmpty { menu = nil }
             takeWords(first: first)
             first = false
             var current = frame
-            if !voice.isEmpty {
+            if !navigation.isEmpty {
                 let ticket = run
-                for (words, flight) in voice {
-                    let route = VoiceNavigation.parse(words.text)
+                for (words, flight, route) in navigation {
                     if standalone && !route.actions.isEmpty && gate.isCurrent(ticket) {
-                        await flight.navigate(route, run: ticket, version: nil)
+                        // A launch may wait for the app to come forward. Stop or
+                        // newer words must be able to interrupt that wait too.
+                        let task = Task { await flight.navigate(route, run: ticket, version: nil) }
+                        navigating = task
+                        await task.value
+                        navigating = nil
                     }
                     remember(flight)
                     guard gate.isCurrent(ticket), !stopRequested else { break }
@@ -989,6 +1005,7 @@ public struct Sent: Sendable {
             ledger.settle(id, .sent)
             emit(LabEvent(.posted, run: run, verb: action.name))
         }
+        interrupted?.ledger = ledger
         let sent = flight.sent.map(\.description).joined(separator: ", ")
         history.append(["role": "user", "content": "Already dispatched locally in this utterance: \(sent). Do not repeat. Follow the final words, including corrections. Check the current image for what remains."])
     }

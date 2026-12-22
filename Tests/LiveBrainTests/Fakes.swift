@@ -86,12 +86,14 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     var running = ["Editor", "Notes"]
     func apps() -> [String] { running }
     var beforeOpening: (() -> Void)?
+    var afterOpening: (() async throws -> Void)?
     func openApp(_ name: String, commit: (() -> Void) throws -> Void) async throws {
         beforeOpening?()
         try commit {
             if firstLaunch == nil { firstLaunch = nowMs() }
             opened.append(name)
         }
+        try await afterOpening?()
     }
 }
 
