@@ -79,6 +79,36 @@ final class HandsFreeTests: XCTestCase {
 
     // MARK: Session
 
+    func testMissingBuffersRetryOnceThenAcceptSilenceAndSignal() async throws {
+        let voice = try await openReady { $0.microphoneStartupTimeout = 2 }
+        clock.advance(2)
+        await tick(voice)
+        XCTAssertEqual(audio.starts, 2)
+        audio.feed(Data(count: 2400))
+        await waitUntil { self.levels.all.count >= 2 }
+        clock.advance(3)
+        await tick(voice)
+        XCTAssertEqual(statuses.all, [.listening])
+        speak()
+        await waitUntil { self.levels.all.contains { $0 > 0 } }
+        clock.advance(3)
+        await tick(voice)
+        XCTAssertEqual(audio.starts, 2)
+        XCTAssertEqual(statuses.all, [.listening])
+        await voice.abort()
+    }
+
+    func testNoBuffersStopsListeningAfterBoundedRetry() async throws {
+        let voice = try await openReady { $0.microphoneStartupTimeout = 2 }
+        for _ in 0..<2 {
+            clock.advance(2)
+            await tick(voice)
+        }
+        XCTAssertEqual(audio.starts, 2)
+        XCTAssertEqual(statuses.all.last, .failed)
+        await voice.abort()
+    }
+
     func testTheServiceFindsTurnsAndRefusedHintsAreDroppedOnce() async throws {
         let voice = makeVoice {
             ($0.languages, $0.prompt) = (["en", "zh"], "macOS")

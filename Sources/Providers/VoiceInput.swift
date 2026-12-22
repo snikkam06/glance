@@ -69,6 +69,8 @@ public struct VoiceOptions: Sendable {
     /// Audio buffered before the service is ready, at most.
     public var maxBacklog: TimeInterval = 30
     public var tick: TimeInterval = 0.05
+    // Synthetic and externally paced sources may legitimately start with no buffers.
+    var microphoneStartupTimeout: TimeInterval?
     /// Push to talk: nothing is uploaded or shown before the key has been down this long.
     public var holdAfter = TalkKey.holdAfter
     /// Push to talk: the microphone hands over sound in pieces, and the one under way at release still has the end of
@@ -98,6 +100,8 @@ public final class VoiceInput: Sendable {
     public convenience init(target: any SpeechTarget, apiKey: String, options: VoiceOptions = .init(),
                             onStatus: @escaping @Sendable (VoiceStatus) -> Void,
                             onLevel: @escaping @Sendable (Double) -> Void = { _ in }) {
+        var options = options
+        options.microphoneStartupTimeout = 2
         self.init(target: target, options: options, audio: Microphone(),
                   connect: { try LocalSpeech() },
                   onStatus: onStatus, onLevel: onLevel)
@@ -483,9 +487,26 @@ actor VoiceEngine {
 
     private var pace: TimeInterval { !isIdle ? max(options.tick, 0.005) : ready ? options.pingEvery : options.readyTimeout }
 
+    private var waitingForBufferSince: TimeInterval?
+    private var retriedCapture = false
+
+    // An engine can report running without delivering usable samples. Retry only
+    // before the first signal, never splice a new recording into an utterance.
+    private func checkCapture(_ now: TimeInterval) {
+        guard let since = waitingForBufferSince, let timeout = options.microphoneStartupTimeout,
+              now - since >= timeout, isMicrophoneOpen, !isEnding, openIndex == nil else { return }
+        guard !retriedCapture else {
+            return fail(.invalidConfig("No microphone signal. Check Sound input in System Settings."))
+        }
+        retriedCapture = true
+        closeMicrophone()
+        do { try openMicrophone() } catch { fail(ProviderError.from(error)) }
+    }
+
     private func openMicrophone() throws {
         let stream = try audio.start()
         isMicrophoneOpen = true
+        if continuous, options.microphoneStartupTimeout != nil { waitingForBufferSince = clock() }
         microphone += 1
         let id = microphone
         listener = Task { [weak self] in
@@ -809,6 +830,8 @@ actor VoiceEngine {
 
     func append(_ chunk: Data) {
         guard !isOver, !isEnding, !chunk.isEmpty else { return }
+        // Digital silence is a valid buffer, including with noise suppression.
+        waitingForBufferSince = nil
         onLevel(AudioLevel.rms(chunk))
         guard continuous else {
             guard openIndex != nil else { return }
@@ -1066,7 +1089,10 @@ actor VoiceEngine {
             if now - releasedAt >= options.releaseTail { endTalking() }
         } else if withheld != nil, mayAdmit { admit() }
         drain()
-        if continuous { handsFreeTick(now) }
+        if continuous, !isOver {
+            checkCapture(now)
+            if !isOver { handsFreeTick(now) }
+        }
     }
 
     private func setStatus(_ next: VoiceStatus) {
