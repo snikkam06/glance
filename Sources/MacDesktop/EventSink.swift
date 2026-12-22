@@ -11,7 +11,17 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     private var monitor: CFMachPort?
     private var observed = false
 
-    public init() {}
+    // Retain the instance for the whole session. Termination must never
+    // convert a background keyboard action into a system-wide keystroke.
+    private let application: NSRunningApplication?
+    package let applicationPID: pid_t?
+    private let display: (id: CGDirectDisplayID, bounds: CGRect)?
+
+    public init(application: NSRunningApplication? = nil, displayID: CGDirectDisplayID? = nil) {
+        self.application = application
+        applicationPID = application?.processIdentifier
+        display = displayID.map { ($0, CGDisplayBounds($0)) }
+    }
 
     func attach(_ port: CFMachPort) throws {
         try lock.withLock {
@@ -46,10 +56,63 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         return port
     }
 
+    private func validateApplication() throws {
+        guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+        guard (display == nil) == (application == nil) else { throw Rejection.displayChanged }
+        if let display {
+            guard !display.bounds.isEmpty, display.id != CGMainDisplayID(),
+                  CGDisplayIsActive(display.id) != 0, CGDisplayIsInMirrorSet(display.id) == 0,
+                  CGDisplayBounds(display.id) == display.bounds else { throw Rejection.displayChanged }
+        }
+        if let application {
+            guard !application.isTerminated, !application.isHidden,
+                  application.processIdentifier == applicationPID else { throw Rejection.windowChanged }
+            if let id = application.bundleIdentifier, SafetyPolicy.isBlocked(app: id) { throw Rejection.blockedApp }
+        }
+    }
+
+    /// These notifications change the receiver's local AppKit key-window
+    /// state. They never request keyboard focus from WindowServer. Reserve
+    /// them for the independent display since apps can raise their windows.
+    @MainActor func focusEvent(entering: Bool) throws -> CGEvent {
+        let subtype = entering ? NSEvent.EventSubtype.applicationActivated : .applicationDeactivated
+        guard let event = NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+            subtype: subtype.rawValue, data1: 0, data2: 0)?.cgEvent else { throw Rejection.inputFailed }
+        event.setIntegerValueField(.eventSourceUserData, value: marker)
+        return event
+    }
+
+    private struct LocalFocus: @unchecked Sendable {
+        let enter: CGEvent, leave: CGEvent
+        let port: CFMachPort
+    }
+
+    @MainActor package func prepareFocus() throws -> ApplicationFocus? {
+        guard display != nil, let application, let pid = applicationPID else { return nil }
+        try validateApplication()
+        guard !application.isActive else { throw Rejection.focusChanged }
+        let pair = try LocalFocus(enter: focusEvent(entering: true), leave: focusEvent(entering: false), port: listeningPort())
+        return ApplicationFocus(enter: { [self] in
+            try lock.withLock {
+                guard monitor === pair.port, observed, CGEvent.tapIsEnabled(tap: pair.port) else { throw Rejection.listeningLost }
+                guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+                guard !application.isTerminated, !application.isHidden, !application.isActive else { throw Rejection.focusChanged }
+                pair.enter.postToPid(pid)
+            }
+        }, leave: {
+            // Never deactivate an app the user has since brought forward.
+            guard !application.isTerminated, !application.isActive else { return }
+            pair.leave.postToPid(pid)
+        })
+    }
+
     package func prepare(_ action: InputAction, destination: PointerDestination? = nil) throws -> @Sendable () throws -> Void {
         let port = try listeningPort()
-        guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
-        let delivery = try delivery(for: action, destination: destination)
+        try validateApplication()
+        let delivery = try delivery(for: action, destination: destination, scopedTo: applicationPID)
+        if let display, case .pointer(_, let events) = delivery,
+           !events.allSatisfy({ display.bounds.contains($0.location) }) { throw Rejection.outOfBounds }
         if case .systemPointer(let target, let events) = delivery {
             // AppKit hit testing may take time. Keep it outside the gate lock.
             guard Thread.isMainThread, let point = events.first?.location else { throw Rejection.inputFailed }
@@ -69,16 +132,23 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                 guard release || (monitor === batch.port && observed && CGEvent.tapIsEnabled(tap: batch.port)) else {
                     throw Rejection.listeningLost
                 }
+                guard release || !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+                if let application {
+                    guard !application.isTerminated else { throw Rejection.windowChanged }
+                    guard release || (!application.isHidden && (display == nil || !application.isActive)) else {
+                        throw Rejection.focusChanged
+                    }
+                }
                 switch batch.delivery {
                 case .keyboard(let events):
-                    guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
                     try Self.deliverKeyboard(events, held: CGEventSource.flagsState(.hidSystemState)) {
                         $0.post(tap: .cghidEventTap)
                     }
-                case .pointer(let pid, let events):
+                case .applicationKeyboard(let pid, let events), .pointer(let pid, let events):
+                    // Do not copy the foreground user's modifiers or inject
+                    // key-up events into their keyboard stream.
                     for event in events { event.postToPid(pid) }
                 case .systemPointer(_, let events):
-                    guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
                     let held = [CGMouseButton.left, .right, .center].contains {
                         CGEventSource.buttonState(.hidSystemState, button: $0)
                     }
@@ -127,6 +197,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
 
     enum Delivery {
         case keyboard([CGEvent])
+        case applicationKeyboard(pid_t, [CGEvent])
         case pointer(pid_t, [CGEvent])
         case systemPointer(PointerDestination, [CGEvent])
     }
@@ -143,9 +214,16 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     }()
 
     /// System routing requires an explicitly aligned foreground target.
-    func delivery(for action: InputAction, destination: PointerDestination?) throws -> Delivery {
+    func delivery(for action: InputAction, destination: PointerDestination?, scopedTo pid: pid_t? = nil) throws -> Delivery {
+        if let pid {
+            guard pid > 0, pid != getpid(), destination.map({ $0.pid == pid && !$0.alignCursor }) ?? true
+            else { throw Rejection.unknownTarget }
+        }
         switch action {
-        case .key, .text: return .keyboard(try build(action))
+        case .key, .text:
+            let events = try build(action)
+            if let pid { return .applicationKeyboard(pid, events) }
+            return .keyboard(events)
         default: break
         }
         guard let destination, destination.pid > 0, destination.pid != getpid(),
@@ -161,7 +239,17 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         guard let setLocation = Self.setWindowLocation, let number = CGEventField(rawValue: 51) else {
             throw Rejection.inputFailed
         }
-        let events = try build(action)
+        // Custom menus often use the last movement to determine the active
+        // row. Stamp the move and the button pair for the same window.
+        var events: [CGEvent] = []
+        if pid != nil {
+            switch action {
+            case .click(let point, 1), .rightClick(let point), .dragDown(let point):
+                events = try build(.move(point))
+            default: break
+            }
+        }
+        events += try build(action)
         let id = Int64(destination.window)
         for event in events {
             let local = CGPoint(x: event.location.x - destination.origin.x, y: event.location.y - destination.origin.y)

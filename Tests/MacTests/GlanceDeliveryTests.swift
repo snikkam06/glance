@@ -4,6 +4,57 @@ import XCTest
 @testable import MacDesktop
 
 final class GlanceDeliveryTests: XCTestCase {
+    @MainActor func testLocalFocusIsAPairedAppNotificationWithNoMouseOrKey() throws {
+        let sink = EventSink()
+        XCTAssertNil(try sink.prepareFocus(), "A shared desktop must never simulate activation")
+        for entering in [true, false] {
+            let event = try sink.focusEvent(entering: entering)
+            let notification = try XCTUnwrap(NSEvent(cgEvent: event))
+            XCTAssertEqual(notification.type, .appKitDefined)
+            XCTAssertEqual(notification.subtype, entering ? .applicationActivated : .applicationDeactivated)
+            XCTAssertEqual(notification.windowNumber, 0)
+            XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), sink.marker)
+        }
+    }
+
+    func testScopedInputCannotFallBackToTheSystemKeyboardOrMouse() throws {
+        let sink = EventSink(), point = CGPoint(x: 364.5, y: 120.25)
+        let app: pid_t = 123456
+        var target = PointerDestination(pid: app, window: 9, origin: CGPoint(x: 100, y: 37))
+        let clicks: [(InputAction, [CGEventType])] = [
+            (.click(point, count: 1), [.mouseMoved, .leftMouseDown, .leftMouseUp]),
+            (.rightClick(point), [.mouseMoved, .rightMouseDown, .rightMouseUp]),
+            (.move(point), [.mouseMoved]),
+            (.click(point, count: 2), [.leftMouseDown, .leftMouseUp]),
+            (.dragDown(point), [.mouseMoved, .leftMouseDown]), (.dragUp(point), [.leftMouseUp])
+        ]
+        for (action, types) in clicks {
+            guard case .pointer(let pid, let events) = try sink.delivery(for: action, destination: target, scopedTo: app)
+            else { return XCTFail("Expected directed input") }
+            XCTAssertEqual(pid, app)
+            XCTAssertEqual(events.map(\.type), types)
+            for event in events {
+                XCTAssertEqual(NSEvent(cgEvent: event)?.windowNumber, target.window)
+                XCTAssertEqual(event.location, point)
+                XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), sink.marker)
+            }
+            XCTAssertThrowsError(try sink.delivery(for: action, destination: target, scopedTo: app + 1))
+            XCTAssertThrowsError(try sink.delivery(for: action, destination: nil, scopedTo: app))
+        }
+        target.alignCursor = true
+        XCTAssertThrowsError(try sink.delivery(for: .move(point), destination: target, scopedTo: app))
+        for action in [InputAction.text("abc"), .key(try XCTUnwrap(KeyChord("cmd+f")))] {
+            guard case .applicationKeyboard(let pid, let events) = try sink.delivery(for: action, destination: nil, scopedTo: app)
+            else { return XCTFail("A scoped keystroke reached the system keyboard") }
+            XCTAssertEqual(pid, app)
+            XCTAssertEqual(events.last?.flags, [])
+            XCTAssertThrowsError(try sink.delivery(for: action, destination: nil, scopedTo: 0))
+            XCTAssertThrowsError(try sink.delivery(for: action, destination: nil, scopedTo: getpid()))
+        }
+        let blocked = try XCTUnwrap(KeyChord("ctrl+cmd+q"))
+        XCTAssertThrowsError(try sink.delivery(for: .key(blocked), destination: nil, scopedTo: app))
+    }
+
     func testAlignedEventsUseGlobalPointsAndOneOrderedSystemBatchWithoutPosting() throws {
         let sink = EventSink(), point = CGPoint(x: 310.5, y: 210.25)
         var target = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
