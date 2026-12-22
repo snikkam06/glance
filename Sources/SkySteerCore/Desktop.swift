@@ -91,11 +91,30 @@ package struct PointerDestination: Equatable, Sendable {
     }
 }
 
+/// AppKit-local focus notifications. The gate pairs entry with release
+/// even when the task is stopped from the input-monitor thread.
+package struct ApplicationFocus: Sendable {
+    package let enter: @Sendable () throws -> Void
+    package let leave: @Sendable () -> Void
+
+    package init(enter: @escaping @Sendable () throws -> Void, leave: @escaping @Sendable () -> Void) {
+        (self.enter, self.leave) = (enter, leave)
+    }
+}
+
 /// A device may construct its event pair before entering the critical section.
 package protocol PreparedInputSink: InputSink {
+    /// A scoped sink can only deliver to this process, including keyboard events.
+    var applicationPID: Int32? { get }
+    @MainActor func prepareFocus() throws -> ApplicationFocus?
     func prepare(_ action: InputAction, destination: PointerDestination?) throws -> @Sendable () throws -> Void
     /// Throws unless the takeover monitor is listening, for actions that post no events of their own.
     func checkListening() throws
+}
+
+package extension PreparedInputSink {
+    var applicationPID: Int32? { nil }
+    @MainActor func prepareFocus() throws -> ApplicationFocus? { nil }
 }
 
 public struct TurnRequest: Sendable {
