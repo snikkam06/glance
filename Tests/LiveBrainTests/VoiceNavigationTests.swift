@@ -275,14 +275,50 @@ import Providers
         XCTAssertEqual(desktop.sites.map { $0.0.host }, ["www.google.com"])
         XCTAssertEqual(desktop.sites.first?.1, "com.apple.Safari")
         XCTAssertEqual(metrics.localActions, 2)
+        XCTAssertEqual(metrics.estimatedSavings, 1)
+        XCTAssertNotNil(metrics.firstAction)
+        XCTAssertNil(metrics.firstOutput)
         XCTAssertTrue(server.requests.isEmpty)
         XCTAssertEqual(events.kinds().last, .finished)
         brain.submit("Find the search field there")
         await finish(brain)
         let next = try XCTUnwrap(server.requests.first)
+        XCTAssertNil(metrics.firstAction)
+        XCTAssertNotNil(metrics.firstOutput)
         XCTAssertTrue(next.text.contains("Already dispatched locally"))
         XCTAssertTrue(next.text.contains("Open Safari and visit Google"))
         XCTAssertEqual(desktop.opened, ["Safari"])
+    }
+
+    func testEarlyActionsAreTimedFromTheFinalWithoutLoggingDestinations() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = try LiveRunLog(folder: folder.path)
+        let brain = start(log: log)
+        defer { brain.shutdown() }
+        desktop.front = (42, "com.apple.Safari")
+        let ticket = brain.gate.advance(held: true)
+        brain.holdForSpeech(ticket: ticket)
+        let words = "Open Safari and go to YouTube"
+        let revision = try XCTUnwrap(brain.gate.reviseSpeech(ticket))
+        brain.previewSpeech(words, ticket: ticket, revision: revision)
+        let visited = await waitUntil { !self.desktop.sites.isEmpty }
+        XCTAssertTrue(visited)
+        let next = try XCTUnwrap(brain.gate.advance(from: ticket, accept: true))
+        brain.hearVoice(words, ticket: next, original: ticket, enabled: true)
+        await finish(brain)
+        XCTAssertTrue(server.requests.isEmpty)
+        let task = try XCTUnwrap(TraceHistory.load(folder: folder.path).first)
+        XCTAssertEqual(task.actionMs.count, 2)
+        let first = try XCTUnwrap(task.firstActionMs)
+        XCTAssertLessThan(first, 0)
+        XCTAssertEqual(first, Double(try XCTUnwrap(metrics.firstAction)), accuracy: 1)
+        XCTAssertEqual(metrics.estimatedSavings, 1)
+        let raw = try String(contentsOfFile: log.path, encoding: .utf8)
+        for text in [raw, String(decoding: TraceHistory.export(task), as: UTF8.self)] {
+            XCTAssertTrue(text.contains("open_app") && text.contains("open_site"))
+            XCTAssertFalse(text.lowercased().contains("youtube") || text.lowercased().contains("safari"))
+        }
     }
 
     func testFinalOnlyLaunchWaitsForFinalAndSkipsModel() async throws {
@@ -359,9 +395,30 @@ import Providers
         brain.submit("Open Safari and visit Google")
         await finish(brain)
         XCTAssertTrue(brain.canContinue)
+        XCTAssertNil(metrics.firstAction)
         brain.continueTask()
         await finish(brain)
         XCTAssertEqual(server.requests.count, 1)
         XCTAssertTrue(desktop.opened.isEmpty && desktop.sites.isEmpty)
+    }
+
+    func testPauseDuringActivationAlreadyKnowsAboutTheLaunch() async throws {
+        let brain = start()
+        defer { brain.shutdown() }
+        desktop.afterOpening = { try await Task.sleep(for: .seconds(10)) }
+        brain.submit("Open Safari and visit Google")
+        let launched = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(launched)
+        XCTAssertNotNil(metrics.firstAction)
+        XCTAssertNil(metrics.duration)
+        brain.stopTask(.takeoverEscape)
+        await finish(brain)
+        XCTAssertTrue(brain.canContinue)
+        brain.continueTask()
+        await finish(brain)
+        let request = try XCTUnwrap(server.requests.first)
+        XCTAssertTrue(request.text.contains("Sent to the Mac: #1 open_app"))
+        XCTAssertEqual(desktop.opened, ["Safari"])
+        XCTAssertTrue(desktop.sites.isEmpty)
     }
 }

@@ -409,7 +409,7 @@ struct StepContext {
     /// Throws when the user stopped, took over, or a newer instruction arrived.
     var checkUser: () throws -> Void = {}
     var speechRevision: Int?
-    var didPost: () -> Void = {}
+    var didPost: (Double) -> Void = { _ in }
     var onTypingField: (ElementRef, StepContext) -> Void = { _, _ in }
     var onGuard: (Double) -> Void = { _ in }
     /// Real input the latest command sent, also when it was refused halfway.
@@ -1021,8 +1021,9 @@ struct StepContext {
     }
 
     private func notePost() {
-        didPost()
-        posted = (posted?.first ?? nowMs(), (posted?.count ?? 0) + 1)
+        let time = nowMs()
+        posted = (posted?.first ?? time, (posted?.count ?? 0) + 1)
+        didPost(time)
     }
 
     /// True when the last wait ended because the screen changed. Whatever the model planned after it assumed the

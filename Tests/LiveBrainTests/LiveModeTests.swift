@@ -164,6 +164,14 @@ import SkySteerCore
         XCTAssertNotNil(metrics.duration)
     }
 
+    func testFirstActionStartsAtSubmissionAndSkipsWaits() async throws {
+        await finish(start([["wait 45", "click 100 60"], ["done"]]))
+        let first = try XCTUnwrap(metrics.firstAction)
+        XCTAssertGreaterThanOrEqual(first, 45)
+        XCTAssertLessThanOrEqual(first, try XCTUnwrap(metrics.duration))
+        XCTAssertEqual(sink.actions.count, 1)
+    }
+
     func testAdaptiveMetricsAndReadOnlyConditions() async {
         desktop.matches = [point]
         await finish(start([["plan_task"], ["task_brief Check the value"], ["review_task"],
@@ -185,6 +193,7 @@ import SkySteerCore
         desktop.matches = [point, CGPoint(x: 20, y: 20)]
         await finish(start([["click_label Open", "key return"]]))
         XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertNil(metrics.firstAction)
         XCTAssertFalse(events.saidDone())
     }
 

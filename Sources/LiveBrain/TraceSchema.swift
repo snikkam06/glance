@@ -63,7 +63,8 @@ enum TraceSchema {
     ])
     static let words: [String: Set<String>] = [
         "state": Set(ActionRecord.State.allCases.map(\.rawValue)),
-        "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)), "reason": reasons, "outcome": outcomes,
+        "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)).union(["open_site"]),
+        "reason": reasons, "outcome": outcomes,
         "failure": failures, "transport": ["ws", "http"], "host": ["api.openai.com", "127.0.0.1"],
         "phase": ["direct", "planning", "working", "reviewing", "checkpoint", "recovery", "verification"],
         "sent_tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale", "omitted"],

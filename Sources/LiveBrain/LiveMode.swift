@@ -5,6 +5,9 @@ import SkySteerCore
 /// Contains only timings, counters and transport state. No content survives the session.
 @MainActor public final class LivePerformance: ObservableObject {
     public static let shared = LivePerformance()
+    /// From Send or the final transcript to the first dispatch. Early navigation
+    /// can precede the final transcript, in which case this is negative.
+    @Published public private(set) var firstAction: Int?
     @Published public private(set) var firstOutput: Int?
     @Published public private(set) var duration: Int?
     @Published public private(set) var requests = 0
@@ -30,7 +33,7 @@ import SkySteerCore
     func begin(_ at: Double) {
         started = at
         previews = 0
-        (duration, firstOutput) = (nil, nil)
+        (duration, firstAction, firstOutput) = (nil, nil, nil)
         (requestedEffort, planningTurns, reviewTurns) = (nil, 0, 0)
         (requests, localActions, estimatedSavings, repeats) = (0, 0, 0, 0)
     }
@@ -46,6 +49,10 @@ import SkySteerCore
         if stage == .reviewing || verifying { reviewTurns += 1 }
     }
     func previews(_ count: Int) { previews += count }
+    func posted(at time: Double) {
+        guard firstAction == nil, let started else { return }
+        firstAction = Int((time - started).rounded())
+    }
     func first(_ ms: Double, websocket: Bool) {
         firstOutput = Int(max(0, ms))
         transport = websocket ? "WebSocket" : "HTTPS"

@@ -158,8 +158,9 @@ enum VoiceNavigation: Equatable {
     private var liveMode = false
     var previewCount: Int { requests }
     private var stability = Action.Stability()
-    private var receipts: [(index: Int, action: Action)] = []
-    private(set) var lastPost: Double?
+    private var receipts: [(index: Int, action: Action, time: Double)] = []
+    private var onPost: ((Action, Double, Bool) -> Void)?
+    var lastPost: Double? { receipts.last?.time }
     private(set) var failed = false
     private var revision = 0
     private var browser: String?
@@ -257,13 +258,20 @@ enum VoiceNavigation: Equatable {
         do { try (sink as? PreparedInputSink)?.checkListening(); return true } catch { return false }
     }
 
-    private func record(_ action: Action, at index: Int) {
-        receipts.append((index, action))
-        lastPost = nowMs()
+    /// The task opens at the final transcript. Attach earlier receipts to
+    /// that task, then report each new dispatch before waiting for activation.
+    func observePosts(_ receive: @escaping (_ action: Action, _ time: Double, _ first: Bool) -> Void) {
+        for (index, receipt) in receipts.enumerated() { receive(receipt.action, receipt.time, index == 0) }
+        onPost = receive
+    }
+
+    private func record(_ action: Action, at index: Int, time: Double) {
+        receipts.append((index, action, time))
         if case .app(let name) = action { browser = Action.browserIDs[name] }
         hint = nil
         steer = nil
         planning?.cancel()
+        onPost?(action, time, receipts.count == 1)
     }
 
     func navigate(_ route: Action.Route, run: Int, version: Int?, readyAt: [Double] = []) async {
@@ -296,7 +304,7 @@ enum VoiceNavigation: Equatable {
                 do {
                     try await desktop.openSite(url, browser: browser) { launch in
                         try gate.start(run: run, sink: sink, revision: version, launch)
-                        record(action, at: index)
+                        record(action, at: index, time: nowMs())
                     }
                 } catch { if valid(run, version) { failed = true } }
                 continue
@@ -314,7 +322,7 @@ enum VoiceNavigation: Equatable {
             }
             let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames)
             executor.speechRevision = version
-            executor.didPost = { [weak self] in self?.record(action, at: index) }
+            executor.didPost = { [weak self] time in self?.record(action, at: index, time: time) }
             executor.checkUser = { [weak self] in
                 guard let self, valid(run, version), safe() else { throw Rejection.superseded }
             }

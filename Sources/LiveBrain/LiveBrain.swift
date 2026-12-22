@@ -163,6 +163,7 @@ public struct Sent: Sendable {
             }
         }
         executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames, liveMode: options.liveMode)
+        executor.didPost = { [weak self] time in self?.performance?.posted(at: time) }
         executor.checkUser = { [weak self] in
             guard let self else { throw CancellationError() }
             if self.stopRequested { throw Refusal(code: "stopped", message: "the user stopped", reason: .cancelled) }
@@ -783,6 +784,7 @@ public struct Sent: Sendable {
             if !navigation.isEmpty {
                 let ticket = run
                 for (words, flight, route) in navigation {
+                    trackPosts(flight, run: ticket)
                     if standalone && !route.actions.isEmpty && gate.isCurrent(ticket) {
                         // A launch may wait for the app to come forward. Stop or
                         // newer words must be able to interrupt that wait too.
@@ -791,7 +793,10 @@ public struct Sent: Sendable {
                         await task.value
                         navigating = nil
                     }
-                    remember(flight)
+                    if !flight.sent.isEmpty, !stopRequested || interrupted != nil {
+                        let sent = flight.sent.map(\.description).joined(separator: ", ")
+                        history.append(["role": "user", "content": "Already dispatched locally in this utterance: \(sent). Do not repeat. Follow the final words, including corrections. Check the current image for what remains."])
+                    }
                     guard gate.isCurrent(ticket), !stopRequested else { break }
                     if standalone && flight.covers(route) { return conclude(.done(nil)) }
                     if let post = flight.lastPost, let screen = await frames.settled(at: post + options.settle) {
@@ -995,19 +1000,19 @@ public struct Sent: Sendable {
     /// The user is speaking, or stopped from another thread and `stopTask` is still on its way here.
     private var mustHold: Bool { !stopRequested && (speaking || gate.isSpeaking || gate.wasStopped(since: heardAt)) }
 
-    private func remember(_ flight: VoiceFlight) {
+    private func trackPosts(_ flight: VoiceFlight, run: Int) {
         performance?.previews(flight.previewCount)
-        guard let time = flight.lastPost else { return }
-        (lastInputAt, posted, acted) = (time, true, true)
-        performance?.local(flight.sent.count)
-        for action in flight.sent {
+        flight.observePosts { [weak self] action, time, first in
+            guard let self else { return }
+            (lastInputAt, posted, acted) = (time, true, true)
+            performance?.posted(at: time)
+            performance?.local(avoided: first ? 1 : 0)
             let id = ledger.queue(action.name)
             ledger.settle(id, .sent)
+            taskLog?.write("command_executed", at: time, ["name": action.name, "action": id, "state": "sent",
+                                                         "posted_ms": time, "posts": 1, "dry_run": false])
             emit(LabEvent(.posted, run: run, verb: action.name))
         }
-        interrupted?.ledger = ledger
-        let sent = flight.sent.map(\.description).joined(separator: ", ")
-        history.append(["role": "user", "content": "Already dispatched locally in this utterance: \(sent). Do not repeat. Follow the final words, including corrections. Check the current image for what remains."])
     }
 
     private func takeWords(first: Bool) {
