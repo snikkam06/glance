@@ -31,7 +31,7 @@ final class PromptTests: XCTestCase {
 
     func testPreviewReplacesAllExecutionInstructions() {
         let preview = LivePrompt.compose(LivePrompt.liveInstructions, preview: true, probe: false,
-                                         avatar: true, task: AdaptiveWork().instructions)
+                                         avatar: true, task: AdaptiveWork().instructions(allowFirstLaunch: true))
         XCTAssertTrue(preview.contains("no commands or coordinates"))
         for token in ["plan_task", "click_label", "visi FEELING"] {
             XCTAssertFalse(preview.contains(token))

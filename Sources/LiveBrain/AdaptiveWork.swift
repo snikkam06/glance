@@ -76,8 +76,9 @@ struct AdaptiveWork {
     private static let maxRevisions = 2
     var readOnly: Bool { stage == .planning || stage == .reviewing }
 
-    var instructions: String {
-        LivePrompt.task(stage, replanned: replanned, checkingGap: checkingGap, canRevise: revisions < Self.maxRevisions)
+    func instructions(allowFirstLaunch: Bool) -> String {
+        LivePrompt.task(stage, replanned: replanned, checkingGap: checkingGap, canRevise: revisions < Self.maxRevisions,
+                        allowFirstLaunch: allowFirstLaunch)
     }
 
     /// Dynamic content stays in the input, never in privileged instructions. Include it on

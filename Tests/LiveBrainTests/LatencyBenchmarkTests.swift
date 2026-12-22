@@ -77,6 +77,53 @@ import XCTest
         print("NAVIGATION mode=\(mode) first=\(elapsed) total=\(total) requests=\(server.requests.count)")
     }
 
+    /// Both scripts are valid on this build. This isolates the cost of the
+    /// extra model turn without predicting which reply a real model will pick.
+    func testPlanningOrder() async throws {
+        for round in 0..<rounds {
+            for early in [round.isMultiple(of: 2), !round.isMultiple(of: 2)] {
+                let plan = "task_brief Compare totals", open = "open_app Notes"
+                let script = (early ? [open + "\nplan_task", plan] : ["plan_task", plan, open])
+                    + ["click 100 60\nreview_task", "done"]
+                let desktop = FakeDesktop(), sink = RecordingSink(), server = FakeServer(), events = Collector()
+                let frames = FakeFrames(makeFrame(id: 1))
+                desktop.front = (41, "com.example.editor")
+                desktop.beforeOpening = { [weak desktop] in
+                    desktop?.front = (42, "com.apple.Notes")
+                    frames.latest = makeFrame(id: 2)
+                }
+                server.reply = { request, _ in
+                    request.begin()
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(180))
+                        request.say(request.number <= script.count ? script[request.number - 1] : "finish unverified")
+                        request.endText()
+                        request.end()
+                    }
+                }
+                var options = LiveOptions(config: ProviderConfig(model: OpenAIModel.terra.id, apiKey: PlanAccess.reference,
+                                                                 effort: .noReasoning))
+                options.liveMode = true
+                options.adaptiveReasoning = true
+                let brain = LiveBrain(options: options, key: PlanAccess.reference, frames: frames, desktop: desktop,
+                                      sink: sink, log: nil, onEvent: events.add,
+                                      reader: { _, _, _, _ in throw Rejection.invalid }, connect: { try server.connect() })
+                brain.start()
+                defer { brain.shutdown() }
+                let start = nowMs()
+                brain.submit("Open Notes and compare totals in the two documents")
+                let ended = await waitUntil(5) { !brain.isTaskOpen }
+                let total = Int(nowMs() - start)
+                XCTAssertTrue(ended && events.kinds().contains(.finished))
+                XCTAssertEqual(desktop.opened, ["Notes"])
+                XCTAssertEqual(sink.actions, [.click(CGPoint(x: 100, y: 60), count: 1)])
+                XCTAssertEqual(server.requests.count, script.count)
+                let first = Int(try XCTUnwrap(desktop.firstLaunch) - start)
+                print("PLANNING launch=\(early ? "before" : "after") first=\(first) total=\(total) requests=\(server.requests.count)")
+            }
+        }
+    }
+
     private func measure(loadingTicks: Int) async {
         let screen = LoadingScreen(loadingTicks), desktop = FakeDesktop(), events = Collector()
         desktop.matches = [CGPoint(x: 140, y: 60)]

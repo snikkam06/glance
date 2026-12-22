@@ -304,6 +304,92 @@ import SkySteerCore
         XCTAssertTrue(text.contains("socket_opened"))
     }
 
+    func testLaunchCanStreamBeforePlanningOnTheNewScreen() async throws {
+        var options = LiveOptions(config: ProviderConfig(model: OpenAIModel.terra.id, apiKey: PlanAccess.reference, effort: .noReasoning))
+        options.liveMode = true
+        options.adaptiveReasoning = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            switch request.number {
+            case 1: request.begin(); request.say("open_app Notes\n")
+            case 2: request.answer(["task_brief Compare the totals", "key return"])
+            case 3: request.answer(["review_task"])
+            default: request.answer(["done"])
+            }
+        }
+        defer { brain.shutdown() }
+        brain.submit("Open Notes and compare the totals across the documents")
+        let launched = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(launched)
+        XCTAssertEqual(server.requests.count, 1)
+        let first = try XCTUnwrap(server.requests.first)
+        XCTAssertTrue((first.body["instructions"] as? String)?.contains("open_app NAME on the first line") == true)
+        desktop.front = (43, "com.apple.Notes")
+        frames.latest = makeFrame(id: 2, signature: Self.changed)
+        first.say("plan_task\nclick 100 60\n")
+        first.endText()
+        first.end()
+        let finished = await waitUntil { !brain.isTaskOpen }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(desktop.opened, ["Notes"])
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(events.kinds().last, .finished)
+        let requests = server.requests
+        XCTAssertEqual(requests.map { ($0.body["reasoning"] as? [String: String])?["effort"] },
+                       ["none", "high", "medium", "high"])
+        XCTAssertTrue(requests.allSatisfy { $0.body["service_tier"] as? String == "priority" })
+        XCTAssertEqual(try logged("request_sent").map { $0.word("phase") }, ["direct", "planning", "working", "reviewing"])
+        let plan = try XCTUnwrap(requests.dropFirst().first)
+        XCTAssertTrue((plan.body["instructions"] as? String)?.contains("Read-only planning") == true)
+        XCTAssertNil(plan.body["previous_response_id"], "The trailing command was discarded")
+        XCTAssertTrue(plan.text.contains("#1 open_app: sent"))
+        let input = try XCTUnwrap(plan.body["input"] as? [[String: Any]])
+        let parts = try XCTUnwrap(input.last?["content"] as? [[String: Any]])
+        XCTAssertTrue((parts.first?["text"] as? String)?.contains("com.apple.Notes") == true)
+        XCTAssertEqual(events.events.filter { $0.kind == .request }.map(\.frameID), [1, 2, 2, 2])
+    }
+
+    func testCorrectionAfterStreamingLaunchCancelsPendingPlan() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        options.adaptiveReasoning = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            if request.number == 1 { request.begin(); request.say("open_app Notes\nplan_task\n") }
+            else { request.answer(["done"]) }
+        }
+        defer { brain.shutdown() }
+        brain.submit("Open Notes and compare the totals")
+        let launched = await waitUntil { !self.desktop.opened.isEmpty }
+        XCTAssertTrue(launched)
+        let old = try XCTUnwrap(server.requests.first)
+        brain.submit("Actually, just leave it open")
+        old.say("key return\n")
+        old.endText()
+        old.end()
+        let finished = await waitUntil { !brain.isTaskOpen }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(desktop.opened, ["Notes"])
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertEqual(try logged("request_sent").map { $0.word("phase") }, ["direct", "direct"])
+        let correction = try XCTUnwrap(server.requests.last)
+        XCTAssertFalse((correction.body["instructions"] as? String)?.contains("open_app NAME on the first line") == true)
+    }
+
+    func testPlanCannotFollowAnotherKindOfAction() async throws {
+        var options = LiveOptions()
+        options.liveMode = true
+        options.adaptiveReasoning = true
+        let brain = try start(options: options, key: PlanAccess.reference) { request, _ in
+            request.answer(["click 100 60", "plan_task", "key return"])
+        }
+        defer { brain.shutdown() }
+        brain.submit("Compare the totals")
+        let finished = await waitUntil { !brain.isTaskOpen }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(sink.actions, [.click(CGPoint(x: 100, y: 60), count: 1)])
+        XCTAssertEqual(server.requests.count, 1)
+        XCTAssertEqual(events.kinds().last, .finishedUnverified)
+    }
+
     func testAdaptivePlanKeepsDirectActionsFastAndBriefAcrossChainReset() async throws {
         var options = LiveOptions(config: ProviderConfig(model: OpenAIModel.terra.id, apiKey: PlanAccess.reference, effort: .noReasoning))
         options.adaptiveReasoning = true
