@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **First action** in Live Performance measures when Glance sends the first input. Task History includes local launches and shows when navigation started before the final transcript.
 - [Independent control](docs/setup.md#work-in-one-app) lets Glance use an app’s in-window menus while you type and move the mouse in another app. Choose a running app under **Settings → Work in**. **App preview** shows its temporary display and **End Session** returns its windows.
 - [Adaptive reasoning](docs/live-mode.md#adaptive-reasoning) for ChatGPT sessions. Simple actions keep the selected effort. For complex tasks the model can plan, retain a brief, review the result and request targeted fixes. Long tasks can run a text-only strategy check alongside execution without scheduled review pauses. Uncertain results get a fresh check, and the capsule keeps the reason and Continue visible if work cannot proceed. Live Performance counts planning and review turns. Task History shows the reasoning phase and compares outgoing and returned speeds.
 - [Live Mode](docs/live-mode.md) for ChatGPT accounts. It watches the display locally, checks when controls are ready, steers read-only previews and pauses repeated actions that make no progress. Live Performance shows task timings, model turns and locally resolved actions.
@@ -27,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- [Live Mode](docs/live-mode.md#first-action-measurements-december-22-2026) can open a supported app or site locally after Send or final speech. It keeps the timing of stable spoken clauses as a request grows, counts screen checks made during inference and can open an explicitly requested app before adaptive planning. Hands-free mode counts silence heard while waiting for the first words from Apple Speech.
 - Floating controls follow the colors of Visi’s face. Hands-free mode hides routine captions and keeps a microphone indicator, questions and recovery actions visible. The reported service tier remains in Settings.
 
 - Unconfirmed actions show a muted single line under Visi. Hover to see details and Continue.

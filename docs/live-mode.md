@@ -4,7 +4,9 @@ In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start No
 
 ## What runs on your Mac
 
-- Apple Speech transcribes the microphone on device. If on-device recognition is unavailable, use typing. Live Mode does not add an audio upload path.
+- Apple Speech transcribes the microphone on device. The hands-free pause detector counts quiet samples after speech while the recognizer prepares its first words. It still requires recognized words and a full 600 ms pause before requesting the final transcript. If on-device recognition is unavailable, use typing.
+- In **Full Desktop**, Live Mode can handle a complete request like “Open Notes” or “Open Safari and visit Google” locally after Send or the final transcript. This uses the same built-in app and site list as early voice navigation. Typed launches need confirmed keyboard handoff. Longer typed tasks, typed relative commands like “go back” and corrections to work in progress still go to the model.
+- With **Act while speaking** on, a stable first clause can run while the next one is still changing. In Live Mode, a following clause confirms the previous one after 42 ms of stability. The last complete clause still waits 180 ms or until the final transcript. Rewriting a clause restarts its timer and those after it. Glance adds earlier dispatches to Task History when it accepts the final transcript.
 - While Execute is active, ScreenCaptureKit monitors the chosen app or main display at up to 30 frames per second. A small map of brightness changes helps select the next stable image after an action. A bounded wait lets the app continue looking even on animated screens.
 - After a known navigation or focus change, the model can ask the Mac to check for a browser, a text field or a named control. A named click requires one exact Vision text match plus a matching Accessibility control in the foreground application. The app checks the target again before input. Ambiguous matches and failed checks discard dependent commands and prompt a fresh look.
 - Repeated actions on matching screens and navigation cycles trigger a change of strategy. If the same attempt stalls again the task pauses. Use **Continue** or give a new instruction.
@@ -45,6 +47,8 @@ With **ChatGPT** selected, end Execute and turn on **Adaptive reasoning** in Set
 
 Simple actions can start on the first ordinary request at your selected effort. The model can still ask for High planning when the approach matters, and for a High review before finishing. There are no scheduled pauses to plan, raise effort or review a successful sequence.
 
+When you explicitly ask to open an app first in a larger task, Live Mode in **Full Desktop** can use the first direct reply to open it and request planning. Glance asks the model to do this only when switching is allowed, the app is not already in front and switching preserves the context it needs. Only a single successful app launch can precede the planning request. Glance runs the usual launch checks and waits for a current picture before planning. Planning and review stay read-only.
+
 - Planning records a short brief covering the goal, constraints, approach and observable success criteria. Continue and history compaction preserve the brief. A correction starts a fresh decision with the old brief available as background.
 - The first decision after planning or a targeted fix uses at least Medium effort. Routine steps return to your base effort. A refusal can raise the next decision to Medium, and a stuck response to High.
 - Once per instruction, after four successful direct action turns or two planned action turns, an optional High goal check can run alongside execution. This separate HTTPS request uses the same ChatGPT account, model and requested speed. It sends the task summary, brief and notes without an additional screenshot. It consumes subscription usage and cannot run commands. Execution never waits for it. The app drops stale replies on interruptions, corrections, phase changes and task completion.
@@ -55,7 +59,9 @@ Effort never goes below your selection or above what the model offers. Briefs an
 
 ## Measurements
 
-Expand **Live Performance** in Settings to see transport, the latest turn’s requested effort and first output time, task duration, planning and review turns, previews, local actions and blocked repeats. The avoided-turn estimate credits one turn per local navigation sequence or condition followed by an action. It cannot predict what another model run would have done.
+Expand **Live Performance** in Settings. **First action** measures time from Send or the final transcript until Glance dispatches the first input or launch. It includes keyboard handoff. Early voice navigation appears as time before the final transcript. A task without input shows a dash. A launch may take longer to become visible.
+
+**First output** measures the latest model turn. The panel also shows transport, requested effort, task duration, planning and review turns, previews, local actions and blocked repeats. The avoided-turn estimate credits one turn per local navigation sequence or condition followed by an action. It cannot predict what another model run would have done.
 
 Task History marks background goal checks separately from foreground turns. It shows the phase, requested effort and outgoing speed when available. It shows the returned speed separately. A server can return Standard even when Fast was sent. “Speed omitted” means the outgoing request lacked a tier, such as after a previous rejection. A mismatch never causes a completed action to be retried.
 
@@ -63,7 +69,7 @@ To compare the offline simulated workloads, run each command from the repository
 
 ```sh
 unset OPENAI_API_KEY SKYSTEER_LIVE_OPENAI SKYSTEER_LIVE_SMOKE
-OVC_BENCH_ROUNDS=5 swift test -c release --filter LatencyBenchmarkTests
+OVC_BENCH_ROUNDS=7 swift test -c release --filter LatencyBenchmarkTests
 swift test --filter HarnessBenchmarkTests
 OVC_BENCH_LIVE=1 swift test --filter HarnessBenchmarkTests
 OVC_BENCH_LIVE=1 OVC_BENCH_ADAPTIVE=1 swift test --filter HarnessBenchmarkTests
@@ -74,6 +80,45 @@ swift test --filter LiveModeTests
 The latency benchmark simulates a 30 Hz screen with 0, 2, 10 or 24 loading frames. A scripted model responds after 180 ms, with another 100 ms between the first click and the named click. Compare median time to first input and completion in milliseconds, request counts, linked requests, images sent and wrong clicks. The fake server gives no speed advantage for a cache hit. This measures local scheduling and request volume. It cannot predict model accuracy or how often a real model will choose to batch.
 
 The signed executable also offers opt-in diagnostics. `--check-local-voice` measures synthesized speech without a microphone. `--check-plan-socket`, `--check-plan-steering` and `--benchmark-plan` use the saved ChatGPT account and synthetic data. They consume plan usage. The benchmark runs standard, Live, Live and standard with the same model settings. Each trial starts a new connection, clicks two simulated buttons, and must submit the completion image to the model before reporting success. It reports first output (`first_ms`), first simulated click (`first_input_ms`), total time, requested speed and reported speeds. The benchmark never captures the desktop or posts real input. Network times vary, so compare multiple runs, successes and wrong clicks together.
+
+### First action measurements, December 22, 2026
+
+The main opportunities were avoiding a model round trip for a known destination, preserving stable speech across revisions and counting screen checks that already happened during inference. After a change, Live Mode gives an animation a bounded chance to settle. An early wake still discards dependent commands. The model still handles arbitrary tasks, and an unfinished command cannot become input just because the network pauses.
+
+#### Offline comparison
+
+The table compares seven release runs per case on the test-only baseline `f08135b` and the revised build `bd2b2ed`, using the same scripted delays. Each pair shows the baseline and new median. Times are milliseconds. The model settings were Terra, None and Fast requested. The fake server does not measure service speed.
+
+| Workload | First dispatch | Completion | Model requests |
+| --- | ---: | ---: | ---: |
+| Typed app launch from Send | 225 → 43 | 229 → 50 | 1 → 0 |
+| App launch from final speech, early action off | 183 → under 1 | 187 → 6 | 1 → 0 |
+| Growing app and site request from first partial | 265 → 78 | 369 → 373 | 0 → 0 |
+| Buttons ready at submission | 183 → 183 | 592 → 560 | 2 → 2 |
+| Buttons after 2 loading frames | 403 → 368 | 828 → 756 | 3 → 3 |
+| Buttons after 10 loading frames | 704 → 565 | 1122 → 959 | 4 → 3 |
+| Buttons after 24 loading frames | 1134 → 1043 | 1559 → 1426 | 5 → 4 |
+
+Every launch went to the expected destination exactly once. Both sets of 28 button trials finished with zero wrong clicks. The ready-screen first click was effectively unchanged. For the growing request the second partial arrived after 75 ms and the final about 275 ms later. The app opened earlier, but completion still waited for the final. These timings exclude microphone capture, Apple Speech and real app startup.
+
+The hands-free sample-clock test delivers the first recognition result 250 ms into a pause. Glance then needs 350 ms of further quiet to request the final transcript. The actual recognizer can take additional time to return it.
+
+In a separate stalled-capture test, Esc blocked new input immediately on both builds. The time for the task to close fell from 702 ms to about 5 ms when the wait began checking for Stop and takeover. A spoken correction can still arrive after an earlier action was dispatched. Glance cannot retract that input.
+
+In a separate comparison on `bd2b2ed`, two scripts requested the same launch, planning, click and review. Putting the launch before planning moved median first dispatch from 548 to 184 ms and completion from 1231 to 1048 ms, using four requests instead of five. This measures the ordering when the model chooses it. It cannot measure how often it will do so.
+
+#### ChatGPT plan sample
+
+One signed `--benchmark-plan` run on `9d48122` used GPT-6.1 Terra with None effort and Standard requested. All 10 responses reported Standard. Each trial reached the verified completion screen with zero wrong clicks. Times are milliseconds.
+
+| Trial | Live Mode | First output | First click | Completion | Requests |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Off | 1874 | 1926 | 4976 | 3 |
+| 2 | On | 1321 | 1471 | 3324 | 2 |
+| 3 | On | 1379 | 1380 | 2437 | 2 |
+| 4 | Off | 1450 | 1546 | 4021 | 3 |
+
+With Live Mode on, median first click was 1425.5 ms and completion was 2880.5 ms. With it off, the medians were 1736 ms and 4498.5 ms. Most of the first-click time elapsed before the first model output. Two trials per mode on the same build cannot establish a branch speedup, real-app performance or parity with Skydive.
 
 ### Comparing system prompts
 
