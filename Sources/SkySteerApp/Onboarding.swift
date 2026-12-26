@@ -15,6 +15,11 @@ struct ConnectView: View {
     /// What the user has opened or folded by hand, until the step itself moves on.
     @State private var unfolded: [Step: Bool] = [:]
     /// Other was chosen, so the model field shows even while it still holds an offered model.
+    @AppStorage("geminiModel") private var savedGemini = ""
+    @AppStorage("geminiThinking") private var savedThinking = ""
+    @State private var gemini: GeminiCatalog?
+    @State private var geminiError: String?
+    @State private var refreshGemini = 0
     @State private var typingModel = false
     @State private var preview: VisiState.Preview?
     @FocusState private var keyFocused: Bool
@@ -168,7 +173,7 @@ struct ConnectView: View {
                     case .openAI: openAIFields
                     case .local: localFields
                     case .antigravity:
-                        if model.vision != .passed { checkButton }
+                        geminiFields
                         if case .failed(let problem) = model.vision {
                             Text(problem).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
                         }
@@ -176,6 +181,62 @@ struct ConnectView: View {
                             .font(Theme.caption).fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+        }
+    }
+
+    private var geminiFields: some View {
+        VStack(alignment: .leading, spacing: Theme.medium) {
+            HStack {
+                if let gemini {
+                    fieldLabel("Model")
+                    Picker("Gemini model", selection: Binding(get: { gemini.model }, set: { id in
+                        guard id != gemini.model else { return }
+                        savedGemini = id
+                        model.draft.geminiModel = id
+                        refreshGemini += 1
+                    })) {
+                        ForEach(gemini.models) { Text($0.name).tag($0.id) }
+                    }.labelsHidden()
+                } else if let geminiError {
+                    Text(geminiError).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ProgressView().controlSize(.small)
+                    Text("Loading Gemini models…").font(Theme.caption)
+                }
+                Spacer(minLength: 0)
+                Button { refreshGemini += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh Gemini models").accessibilityLabel("Refresh Gemini models")
+                if gemini != nil && model.vision != .passed { checkButton }
+            }
+            if let gemini, !gemini.levels.isEmpty {
+                HStack {
+                    Text("Thinking").font(Theme.body).foregroundStyle(Theme.textSecondary)
+                    Picker("Thinking level", selection: Binding(get: { model.draft.geminiThinking ?? "" }, set: { level in
+                        savedThinking = level
+                        model.draft.geminiThinking = level
+                    })) {
+                        ForEach(gemini.levels) { Text($0.name).tag($0.id) }
+                    }.labelsHidden().pickerStyle(.segmented).controlSize(.small)
+                }
+            }
+        }
+        .task(id: refreshGemini) {
+            gemini = nil
+            geminiError = nil
+            do {
+                let catalog = try await GeminiCatalog.load(model: savedGemini.isEmpty ? nil : savedGemini)
+                try Task.checkCancellation()
+                guard model.draft.provider == .antigravity else { return }
+                var draft = model.draft
+                draft.geminiModel = catalog.model
+                draft.geminiThinking = catalog.levels.contains { $0.id == savedThinking } ? savedThinking : catalog.thinking
+                model.draft = draft
+                savedGemini = catalog.model
+                savedThinking = draft.geminiThinking ?? ""
+                gemini = catalog
+            } catch {
+                if !Task.isCancelled { geminiError = AppModel.describe(error) }
             }
         }
     }
@@ -303,7 +364,10 @@ struct ConnectView: View {
         switch model.draft.provider {
         case .openAI:
             return "\(modelName) · \(model.draft.speed.label) → \(model.reportedSpeed ?? "Pending")"
-        case .antigravity: return "Gemini · Antigravity"
+        case .antigravity:
+            let name = gemini?.models.first { $0.id == model.draft.geminiModel }?.name ?? model.draft.geminiModel
+            let level = gemini?.levels.first { $0.id == model.draft.geminiThinking }?.name ?? model.draft.geminiThinking
+            return [name, level].compactMap { $0 }.joined(separator: " · ")
         case .local:
             let name = model.draft.localModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Local · \(name.isEmpty ? model.draft.destinationAddress : name)"

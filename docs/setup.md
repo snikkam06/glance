@@ -94,7 +94,7 @@ For a companion between tasks, enable **Settings → Work in → Follow my point
 
 1. Install the [Antigravity CLI](https://antigravity.google/docs/cli/) with ACP support. Glance looks for `agy` in `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 2. Run `agy acp --login` in Terminal. Choose the personal Google account with your subscription. Check your active account and quota in Antigravity. Glance relies on the CLI's cached sign-in and cannot verify your plan. It supplies no API keys.
-3. In **Connect a Model**, select **Gemini** and click **Check Model**. This uses quota to test a synthetic image. Glance uses the current Gemini model when available, otherwise the first Gemini option the CLI offers. If sign-in expires, repeat step 2.
+3. In **Connect a Model**, select **Gemini**. Choose a **Model** and **Thinking** level from the options Antigravity reports for your account. Click the refresh arrow to reload the list. Glance remembers both choices separately from ChatGPT. Click **Check Model** after changing either choice. This uses quota to test a synthetic image. If sign-in expires, repeat step 2.
 4. Review the disclosure before **Start Now**. Switch back to **OpenAI → ChatGPT** to use your existing ChatGPT settings.
 
 Apple Speech transcribes audio on this Mac. Gemini receives final text and selected images through Google Antigravity. **Antigravity may save conversations and screenshots locally even when Glance recording is off.** Manage that history separately with [Antigravity conversations](https://antigravity.google/docs/cli/conversations/). Review your global CLI hooks before use because [ACP can run configured hooks](https://antigravity.google/docs/ide/extensions/acp/).

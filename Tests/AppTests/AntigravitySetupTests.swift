@@ -8,8 +8,12 @@ final class AntigravitySetupTests: XCTestCase {
         var draft = ProviderDraft(provider: "antigravity", model: nil, effort: nil)
         draft.plan = true
         draft.connected = true
+        draft.geminiModel = "g"
+        draft.geminiThinking = "medium"
         let config = try draft.config(environment: [:]).get()
         XCTAssertEqual(config.provider, .antigravity)
+        XCTAssertEqual(config.model, "g")
+        XCTAssertEqual(config.geminiThinking, "medium")
         XCTAssertNil(config.apiKey)
         XCTAssertNil(draft.resolvedKey(environment: [:]))
         XCTAssertTrue(config.provider.supportsVoice)

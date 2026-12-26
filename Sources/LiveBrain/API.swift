@@ -12,6 +12,7 @@ public struct LiveOptions: Sendable {
     public var effort = "low"
     public var tier = "fast"
     public var coordinates: CoordinateSpace = .standard
+    var geminiThinking: String?
     private var customBaseURL: String?
     public var baseURL: String {
         get { customBaseURL ?? provider.baseURLString }
@@ -40,6 +41,7 @@ public struct LiveOptions: Sendable {
         effort = config.effort.rawValue
         tier = config.wireTier
         coordinates = config.coordinates
+        geminiThinking = config.geminiThinking
         let p = LiveProfile.forProvider(config.provider, coordinates: config.coordinates)
         maxTurns = p.defaultMaxTurns
         maxCommandsPerTurn = p.maxCommandsPerTurn

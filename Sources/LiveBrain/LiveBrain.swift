@@ -158,7 +158,7 @@ public struct Sent: Sendable {
             case .responses:
                 try await LiveAPI.read(request, log: log, session: defaultSession, onFirst: first, onLine: line)
             case .acp:
-                try await Antigravity.read(request, first: first, line: line)
+                try await Antigravity.read(request, model: options.model, thinking: options.geminiThinking, first: first, line: line)
             case .chatCompletions:
                 try await LiveAPI.readChat(request, localAddress: provider.destinationAddress, log: log,
                                            session: defaultSession, onFirst: first, onLine: line)
@@ -577,7 +577,7 @@ public struct Sent: Sendable {
         let collector = LineCollector()
         let readTask = Task {
             if config.provider == .antigravity {
-                return try await Antigravity.read(request, first: {}, line: { collector.add($0) })
+                return try await Antigravity.read(request, model: config.model, thinking: config.geminiThinking, first: {}, line: { collector.add($0) })
             }
             try await LiveAPI.readChat(request, localAddress: config.provider.destinationAddress, log: nil,
                                        session: session ?? LiveAPI.session(for: config.provider),

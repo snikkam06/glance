@@ -255,15 +255,18 @@ public struct ProviderConfig: Sendable, Equatable {
     public let speed: ServiceSpeed
     public let effort: ReasoningEffort
     public let coordinates: CoordinateSpace
+    public let geminiThinking: String?
 
     public init(provider: ModelProvider = .openAI, model: String, apiKey: String? = nil,
-                effort: ReasoningEffort = .standard, speed: ServiceSpeed = .fast, coordinates: CoordinateSpace = .standard) {
+                effort: ReasoningEffort = .standard, speed: ServiceSpeed = .fast, coordinates: CoordinateSpace = .standard,
+                geminiThinking: String? = nil) {
         self.provider = provider
         self.model = model
         self.apiKey = provider.requiresKey ? apiKey : nil
         self.speed = speed
         self.effort = effort
         self.coordinates = coordinates
+        self.geminiThinking = geminiThinking
     }
 
     /// Request destination (ACP uses an in-memory URL) derived from the configured provider.
