@@ -157,6 +157,8 @@ public struct Sent: Sendable {
             switch provider.wireFormat {
             case .responses:
                 try await LiveAPI.read(request, log: log, session: defaultSession, onFirst: first, onLine: line)
+            case .acp:
+                try await Antigravity.read(request, first: first, line: line)
             case .chatCompletions:
                 try await LiveAPI.readChat(request, localAddress: provider.destinationAddress, log: log,
                                            session: defaultSession, onFirst: first, onLine: line)
@@ -574,6 +576,9 @@ public struct Sent: Sendable {
         }
         let collector = LineCollector()
         let readTask = Task {
+            if config.provider == .antigravity {
+                return try await Antigravity.read(request, first: {}, line: { collector.add($0) })
+            }
             try await LiveAPI.readChat(request, localAddress: config.provider.destinationAddress, log: nil,
                                        session: session ?? LiveAPI.session(for: config.provider),
                                        onFirst: {}, onLine: { collector.add($0) })
@@ -624,6 +629,7 @@ public struct Sent: Sendable {
             .map { marker.accepts($0) } ?? false
         switch (asPixels, asThousandths) {
         case (true, false):
+            guard config.provider != .antigravity else { throw ProviderError.visionCheckFailed("Gemini must use 0–1000 coordinates") }
             return .pixels
         case (false, true):
             return .thousandths

@@ -1,0 +1,22 @@
+import XCTest
+import Providers
+@testable import SkySteerApp
+
+final class AntigravitySetupTests: XCTestCase {
+    func testAntigravityOptIn() throws {
+        XCTAssertEqual(ProviderDraft().provider, .openAI)
+        var draft = ProviderDraft(provider: "antigravity", model: nil, effort: nil)
+        draft.plan = true
+        draft.connected = true
+        let config = try draft.config(environment: [:]).get()
+        XCTAssertEqual(config.provider, .antigravity)
+        XCTAssertNil(config.apiKey)
+        XCTAssertNil(draft.resolvedKey(environment: [:]))
+        XCTAssertTrue(config.provider.supportsVoice)
+        XCTAssertFalse(config.provider.supportsWarmUp)
+        XCTAssertFalse(config.provider.usesWebSocket)
+        XCTAssertEqual(config.coordinates, .thousandths)
+        draft.provider = .openAI
+        XCTAssertEqual(draft.resolvedKey(environment: [:]), PlanAccess.reference)
+    }
+}

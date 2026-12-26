@@ -4,6 +4,7 @@ import Providers
 /// The model provider chosen in Connect a Model.
 enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
     case openAI = "openai"
+    case antigravity
     case local = "local"
 
     var id: String { rawValue }
@@ -11,6 +12,7 @@ enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .openAI: return "OpenAI"
+        case .antigravity: return "Gemini"
         case .local: return "Local model"
         }
     }
@@ -49,7 +51,7 @@ struct ProviderDraft: Equatable {
     /// Whether voice transcription is available for the chosen provider.
     var supportsVoice: Bool {
         switch provider {
-        case .openAI: return true
+        case .openAI, .antigravity: return true
         case .local: return false
         }
     }
@@ -59,6 +61,7 @@ struct ProviderDraft: Equatable {
         switch provider {
         case .openAI:
             return Self.host
+        case .antigravity: return ModelProvider.antigravity.destinationAddress
         case .local:
             let port = parsedLocalPort ?? ModelProvider.defaultLocalPort
             return "\(ModelProvider.localHost):\(port)"
@@ -84,6 +87,8 @@ struct ProviderDraft: Equatable {
             let config = ProviderConfig(provider: .openAI, model: name, apiKey: apiKey, effort: effort, speed: speed)
             guard config.supportsEffort else { return .failure(.unsupportedEffort) }
             return .success(config)
+        case .antigravity:
+            return .success(ProviderConfig(provider: .antigravity, model: "Gemini", coordinates: .thousandths))
         case .local:
             guard let port = parsedLocalPort else { return .failure(.invalidLocalPort) }
             let name = localModel.trimmingCharacters(in: .whitespacesAndNewlines)

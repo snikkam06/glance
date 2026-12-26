@@ -88,6 +88,19 @@ For a companion between tasks, enable **Settings → Work in → Follow my point
 - **Settings and session lifecycle:** **Settings…** stays in the menu bar. Choose **End Session** on the capsule or in **Settings…** to stop screen capture. The capsule stays, with **Start Now** to begin again. **Stop** in the menu bar interrupts an active task while keeping the session open.
 - **Pause, continue, stop:** See [Voice and controls](#voice-and-controls) for what each control ends and what it keeps.
 
+## Use Gemini through Antigravity
+
+**Experimental and opt-in.** ChatGPT remains the default. Glance remembers the provider you select.
+
+1. Install the [Antigravity CLI](https://antigravity.google/docs/cli/) with ACP support. Glance looks for `agy` in `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
+2. Run `agy acp --login` in Terminal. Choose the personal Google account with your subscription. Check your active account and quota in Antigravity. Glance relies on the CLI's cached sign-in and cannot verify your plan. It supplies no API keys.
+3. In **Connect a Model**, select **Gemini** and click **Check Model**. This uses quota to test a synthetic image. Glance uses the current Gemini model when available, otherwise the first Gemini option the CLI offers. If sign-in expires, repeat step 2.
+4. Review the disclosure before **Start Now**. Switch back to **OpenAI → ChatGPT** to use your existing ChatGPT settings.
+
+Apple Speech transcribes audio on this Mac. Gemini receives final text and selected images through Google Antigravity. **Antigravity may save conversations and screenshots locally even when Glance recording is off.** Manage that history separately with [Antigravity conversations](https://antigravity.google/docs/cli/conversations/). Review your global CLI hooks before use because [ACP can run configured hooks](https://antigravity.google/docs/ide/extensions/acp/).
+
+Glance starts a fresh ACP process for each turn, requests a custom agent with no tools, rejects permission requests, and accepts only completed replies through the usual input checks. This adds startup time. Live Mode, partial speech previews and OpenAI speed controls are unavailable with Gemini.
+
 ## Use a local model
 
 **Experimental.** Typed instructions only; voice is off with a local model even if an OpenAI key is saved. Tested with `mlx-vlm` 0.8.5 serving `mlx-community/Qwen3-VL-4B-Instruct-4bit` on a 24 GB Apple M5, where it passes a 10-target click test in 22 s but fails tasks that need planning several steps.

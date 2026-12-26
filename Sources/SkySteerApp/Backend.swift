@@ -237,7 +237,7 @@ enum WarmUp {
         case .responses:
             try await ProviderFactory.checkVision(config)
             return .pixels
-        case .chatCompletions:
+        case .chatCompletions, .acp:
             return try await LiveBrain.checkVision(config: config)
         }
     }

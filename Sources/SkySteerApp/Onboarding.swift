@@ -152,7 +152,7 @@ struct ConnectView: View {
                             ForEach(ProviderChoice.allCases) { Text($0.title).tag($0) }
                         }
                         .disabled(model.accountBusy)
-                        .pickerStyle(.segmented)
+                        .pickerStyle(.menu)
                         .labelsHidden()
                         .frame(maxWidth: 187, alignment: .leading)
                         Spacer(minLength: 0)
@@ -164,7 +164,17 @@ struct ConnectView: View {
                             .labelsHidden().pickerStyle(.segmented).frame(width: 148).disabled(model.accountBusy)
                         }
                     }
-                    if model.draft.provider == .openAI { openAIFields } else { localFields }
+                    switch model.draft.provider {
+                    case .openAI: openAIFields
+                    case .local: localFields
+                    case .antigravity:
+                        if model.vision != .passed { checkButton }
+                        if case .failed(let problem) = model.vision {
+                            Text(problem).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("Install [Antigravity CLI](https://antigravity.google/docs/cli/) and run `agy acp --login` with your Google account. Check Model uses your quota. Antigravity can save text and images locally even with Glance recording off.")
+                            .font(Theme.caption).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -293,6 +303,7 @@ struct ConnectView: View {
         switch model.draft.provider {
         case .openAI:
             return "\(modelName) · \(model.draft.speed.label) → \(model.reportedSpeed ?? "Pending")"
+        case .antigravity: return "Gemini · Antigravity"
         case .local:
             let name = model.draft.localModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Local · \(name.isEmpty ? model.draft.destinationAddress : name)"
@@ -323,6 +334,7 @@ struct ConnectView: View {
             .disabled(model.vision == .checking)
             .accessibilityHint(model.draft.provider == .openAI
                                ? "Sends a synthetic test image to OpenAI, never your screen."
+                               : model.draft.provider == .antigravity ? "Sends a synthetic test image to Google."
                                : "Sends a synthetic test image to http://\(model.draft.destinationAddress), never your screen.")
     }
 
@@ -370,6 +382,8 @@ struct ConnectView: View {
                 return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. Audio stays on this Mac. \(images) and text go to OpenAI using your ChatGPT plan."
             }
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go to \(ProviderDraft.host), billed to your key."
+        case .antigravity:
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Google and may be saved in Antigravity history."
         case .local:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go directly to http://\(model.draft.destinationAddress) on this Mac."
         }

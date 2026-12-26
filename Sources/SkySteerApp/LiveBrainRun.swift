@@ -190,7 +190,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
                               connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil)
         let box = WeakBrain(brain)
         let bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: {
-            UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true
+            config.provider == .openAI && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
         }) { work in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let brain = box.brain { work(brain) } } }
         }

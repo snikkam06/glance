@@ -77,9 +77,9 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 <details>
 <summary><strong>Model options, speed and diagnostics</strong></summary>
 
-Glance supports a signed-in ChatGPT subscription, an explicitly selected separately billed OpenAI API key, or a [local model for typed tasks](docs/setup.md#use-a-local-model).
+ChatGPT is the default. You can also choose [Gemini through Antigravity](docs/setup.md#use-gemini-through-antigravity), an explicitly selected separately billed OpenAI API key, or a [local model for typed tasks](docs/setup.md#use-a-local-model).
 
-Choose Standard, Fast or Ultrafast under **Connect a Model**. Settings shows the service tier actually returned. Orange means a mismatch or an unreported tier. Availability and usage depend on your model and plan. Changing speed ends the session and requires a new model check.
+For OpenAI, choose Standard, Fast or Ultrafast under **Connect a Model**. Settings shows the service tier actually returned. Orange means a mismatch or an unreported tier. Availability and usage depend on your model and plan. Changing speed ends the session and requires a new model check.
 
 Open [**Live Performance**](docs/live-mode.md#measurements) to see time to first action, model output time and connection status. To time recognition with a synthesized sentence, run the signed app executable with `--check-local-voice`. This needs existing Speech Recognition permission and uses no microphone, screen, input events or model requests. A timing of -1 means the phrase or final result wasn’t observed.
 
