@@ -1,6 +1,6 @@
 # Live Mode
 
-In Settings, choose **ChatGPT** for billing and leave **Live Mode** on. Start Now enables real control. To switch to standard timing, end Execute, turn Live Mode off and start a new session. **Act while speaking** is a separate switch for early navigation and read-only previews. Turn that off if you want to finish speaking before anything starts.
+In Settings, choose **ChatGPT** for billing or select [**Gemini**](setup.md#use-gemini-through-antigravity), and leave **Live Mode** on. Start Now enables real control. To switch to standard timing, end Execute, turn Live Mode off and start a new session. **Act while speaking** is a separate switch for early navigation and read-only previews. Turn that off if you want to finish speaking before anything starts.
 
 ## What runs on your Mac
 
@@ -35,11 +35,11 @@ Similar navigation on similar screens prompts a change of strategy. Adaptive rea
 
 ## What leaves the Mac
 
-Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
+Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account, or to Google through the Antigravity CLI when you select Gemini. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
 
-Act while speaking can use up to two preview updates per utterance. When the same screen is still visible an updated transcript can steer an in-flight preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
+Act while speaking can use up to two preview updates per utterance. With ChatGPT, an updated transcript can steer an in-flight preview while the same screen is still visible. With Gemini, it replaces the preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
 
-The app reuses the command WebSocket and falls back to the same account over HTTPS when needed. Requests and previews consume subscription usage. An optional local session recording can include task content. See [Privacy and safety](privacy-and-safety.md).
+With ChatGPT, the app reuses the command WebSocket and falls back to the same account over HTTPS when needed. With Gemini, it keeps one Antigravity process and restarts it when needed. Requests and previews consume subscription usage. An optional local session recording can include task content. See [Privacy and safety](privacy-and-safety.md).
 
 ## Adaptive reasoning
 
@@ -61,7 +61,9 @@ Effort never goes below your selection or above what the model offers. Briefs an
 
 Expand **Live Performance** in Settings. **First action** measures time from Send or the final transcript until Glance dispatches the first input or launch. It includes keyboard handoff. Early voice navigation appears as time before the final transcript. A task without input shows a dash. A launch may take longer to become visible.
 
-**First output** measures the latest model turn. The panel also shows transport, requested effort, task duration, planning and review turns, previews, local actions and blocked repeats. The avoided-turn estimate credits one turn per local navigation sequence or condition followed by an action. It cannot predict what another model run would have done.
+**First output** measures the latest model turn. **First command** adds the time until the first complete line, and **Between actions** is the median gap between the inputs of a task. The panel also shows transport, requested effort, task duration, planning and review turns, previews, local actions and blocked repeats. The avoided-turn estimate credits one turn per local navigation sequence or condition followed by an action. It cannot predict what another model run would have done.
+
+With Gemini the panel also shows how long the Antigravity process, the protocol handshake and the first conversation took, the time to encode and send a request, reused connections, restarts and output speed. These are counters and times only.
 
 Task History marks background goal checks separately from foreground turns. It shows the phase, requested effort and outgoing speed when available. It shows the returned speed separately. A server can return Standard even when Fast was sent. “Speed omitted” means the outgoing request lacked a tier, such as after a previous rejection. A mismatch never causes a completed action to be retried.
 
@@ -75,6 +77,7 @@ OVC_BENCH_LIVE=1 swift test --filter HarnessBenchmarkTests
 OVC_BENCH_LIVE=1 OVC_BENCH_ADAPTIVE=1 swift test --filter HarnessBenchmarkTests
 swift test --filter AdaptiveWorkTests
 swift test --filter LiveModeTests
+swift test --filter "Antigravity|BenchmarkScene"
 ```
 
 The latency benchmark simulates a 30 Hz screen with 0, 2, 10 or 24 loading frames. A scripted model responds after 180 ms, with another 100 ms between the first click and the named click. Compare median time to first input and completion in milliseconds, request counts, linked requests, images sent and wrong clicks. The fake server gives no speed advantage for a cache hit. This measures local scheduling and request volume. It cannot predict model accuracy or how often a real model will choose to batch.
@@ -174,3 +177,31 @@ Second comparison, using fresh v2 trials as the control. All trials again took f
 | Movement | v3 | 1560 | 5667.5 | — |
 
 All 24 trials completed successfully. All 88 reported tiers matched Standard. Eight interrupted requests lacked tier reports. V2 remains the default. In the second comparison, v3 reduced the median delay from correction to click by 81.5 ms, but increased the median time across six tasks from 4960 to 6161.5 ms. The scenarios are narrow and the timing samples small. These results support keeping v3 experimental. They do not establish a reliable latency advantage or Skydive parity.
+
+### Comparing providers
+
+Run the signed executable with `--benchmark-provider` and one of `gemini-before`, `gemini`, `gemini-continued` or `chatgpt`, optionally followed by a number of rounds and one scene (`simple`, `sequence`, `moved`, `correction` or `recall`). This uses the model and level chosen in Settings and consumes the plan of that provider. `gemini-before` runs Gemini the way it worked before it had a lasting connection: a process, a buffered reply and one command for every request. `gemini-continued` keeps every request of a task in one conversation.
+
+Each round runs one task given the moment the session starts (cold) and five given when the connection is ready (warm): two buttons in a row, four buttons in a given order, a choice whose options swap while the model thinks, a spoken correction in the middle of a task, and a code that is only on the first screen and needed on the second. The app's own loop, target checks and input gate run them on a screen drawn in memory. The report has the median and 95th percentile of first output, first command, first input, time between inputs, recovery from a correction and total time, with successes and wrong clicks. With few trials the 95th percentile is simply the slowest. `swift test --filter BenchmarkSceneTests` runs the same comparison offline with a made-up server.
+
+#### December 26 and 27, 2026 sample
+
+Three rounds per provider on one Mac. Gemini Helium used Low thinking. ChatGPT used GPT-6.1 Terra with None effort and Standard speed. Both Gemini columns ran at the same time on December 27. ChatGPT could not be reached in that run, so its column is from the day before and has no result for the code. Entries are median / 95th percentile in milliseconds. No task had a wrong click.
+
+| Measure | Gemini before | Gemini now | ChatGPT |
+| --- | ---: | ---: | ---: |
+| First output, warm, every turn | 2506 / 3497 | 1542 / 2315 | 1643 / 2869 |
+| First input, cold | 2725 / 3270 | 3084 / 4212 | 2002 / 2231 |
+| First input, warm | 2599 / 3012 | 1419 / 2145 | 1757 / 3015 |
+| Two buttons, total | 7685 / 8774 | 3344 / 5231 | 4125 / 4627 |
+| Four buttons, total | 14892 / 15755 | 3742 / 5195 | 8460 / 10429 |
+| Swapped options, total | 9855 / 11305 | 6432 / 7508 | 7853 / 9780 |
+| Correction, total | 8894 / 8899 | 5207 / 5471 | 5613 / 7108 |
+| Correction to corrected click | 2626 / 2764 | 1691 / 2001 | 1388 / 1592 |
+| Code from the first screen | 0 of 3 finished | 4737 / 5007 | not measured |
+
+Three trials per task are too few to rank Gemini and ChatGPT where they are close. No real desktop, microphone or app startup is involved.
+
+#### Why Gemini starts a conversation for every request
+
+An earlier build sent each request of a task into the same conversation, which needs less text. Some replies then took 3 to 11 seconds to begin, with no more thinking than usual. Across benchmark runs and replays, that happened in 16 of 117 requests that went on in a conversation and in none of 96 that began one. Six rounds each of `moved` and `recall` in the app's own loop agreed: the slowest reply took 8.4 seconds in continued conversations and 2.3 seconds in fresh ones, and both finished every task. The delay arises between sending the request and the first output, so its cause is outside Glance and may change. Compare `gemini` with `gemini-continued` to check again.

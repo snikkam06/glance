@@ -4,6 +4,7 @@ import Providers
 /// The model provider chosen in Connect a Model.
 enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
     case openAI = "openai"
+    case antigravity
     case local = "local"
 
     var id: String { rawValue }
@@ -11,6 +12,7 @@ enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .openAI: return "OpenAI"
+        case .antigravity: return "Gemini"
         case .local: return "Local model"
         }
     }
@@ -34,6 +36,8 @@ struct ProviderDraft: Equatable {
     /// Port for `http://127.0.0.1:<port>/v1/chat/completions`.
     var localPort = String(ModelProvider.defaultLocalPort)
     var localModel = ""
+    var geminiModel = ""
+    var geminiThinking: String?
 
     /// What the effort picker offers for the OpenAI model.
     var efforts: [ReasoningEffort] { OpenAIModel.efforts(for: model) }
@@ -49,16 +53,23 @@ struct ProviderDraft: Equatable {
     /// Whether voice transcription is available for the chosen provider.
     var supportsVoice: Bool {
         switch provider {
-        case .openAI: return true
+        case .openAI, .antigravity: return true
         case .local: return false
         }
     }
+
+    /// The provider's name in short notices.
+    var service: String { provider == .antigravity ? "Gemini" : plan ? "ChatGPT" : "OpenAI" }
+
+    /// Live Mode sends more requests, so it is offered only as part of a plan.
+    var offersLiveMode: Bool { provider == .antigravity || provider == .openAI && plan }
 
     /// Destination host/address shown in the footer disclosure.
     var destinationAddress: String {
         switch provider {
         case .openAI:
             return Self.host
+        case .antigravity: return ModelProvider.antigravity.destinationAddress
         case .local:
             let port = parsedLocalPort ?? ModelProvider.defaultLocalPort
             return "\(ModelProvider.localHost):\(port)"
@@ -84,6 +95,10 @@ struct ProviderDraft: Equatable {
             let config = ProviderConfig(provider: .openAI, model: name, apiKey: apiKey, effort: effort, speed: speed)
             guard config.supportsEffort else { return .failure(.unsupportedEffort) }
             return .success(config)
+        case .antigravity:
+            guard !geminiModel.isEmpty else { return .failure(.invalidConfig("Choose a Gemini model first.")) }
+            return .success(ProviderConfig(provider: .antigravity, model: geminiModel, coordinates: .thousandths,
+                                           geminiThinking: geminiThinking))
         case .local:
             guard let port = parsedLocalPort else { return .failure(.invalidLocalPort) }
             let name = localModel.trimmingCharacters(in: .whitespacesAndNewlines)

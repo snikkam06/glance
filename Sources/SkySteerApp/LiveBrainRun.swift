@@ -156,8 +156,12 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             (UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true)
         options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
             UserDefaults.standard.bool(forKey: "adaptiveReasoning")
-        options.liveMode = config.provider == .openAI && key == PlanAccess.reference &&
+        options.liveMode = config.usesSubscription &&
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
+        let actWhileSpeaking: @Sendable () -> Bool = {
+            config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
+        }
+        options.previews = actWhileSpeaking()
         let workspace: IndependentWorkspace?
         if let application { workspace = try await IndependentWorkspace.open(application: application) }
         else { workspace = nil }
@@ -187,11 +191,10 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         let desktop = SystemDesktop(capsule: capsule, application: application, displayID: displayID)
         let brain = LiveBrain(options: options, key: key, frames: screen, desktop: desktop,
                               sink: sink, gate: gate, log: log, onEvent: callbacks.onEvent,
-                              connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil)
+                              connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil,
+                              agent: { try AgentProcess(instructions: $0) })
         let box = WeakBrain(brain)
-        let bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: {
-            UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true
-        }) { work in
+        let bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: actWhileSpeaking) { work in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let brain = box.brain { work(brain) } } }
         }
         // No real input until the takeover monitor is listening and has seen the user.

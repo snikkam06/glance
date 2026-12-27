@@ -10,6 +10,13 @@ import SkySteerCore
     @Published public private(set) var firstAction: Int?
     @Published public private(set) var firstOutput: Int?
     @Published public private(set) var duration: Int?
+    /// From sending a request to its first complete line, latest turn.
+    @Published public private(set) var firstCommand: Int?
+    /// From one command's input to the next one's, median over the task.
+    @Published public private(set) var betweenActions: Int?
+    /// Handing over and encoding the picture of the latest turn.
+    @Published public private(set) var picture: Int?
+    private var lastAction: Double?, gaps: [Double] = []
     @Published public private(set) var requests = 0
     @Published public private(set) var requestedEffort: String?
     @Published public private(set) var planningTurns = 0
@@ -20,20 +27,29 @@ import SkySteerCore
     @Published public private(set) var repeats = 0
     @Published public private(set) var started: Double?
     @Published public private(set) var transport = "Idle"
-    private weak var connection: LiveSocket?
+    private weak var connection: (any LiveTransport)?
     public init() {}
-    func attach(_ socket: LiveSocket?) {
+    func attach(_ socket: (any LiveTransport)?) {
         connection = socket
+        lastStats = nil
         transport = socket == nil ? "HTTPS" : "Connecting"
     }
+    private var lastStats: TransportStats?
+    /// Of the running session, or of the last one. Nil for a connection that does not keep them.
+    public var connectionStats: TransportStats? {
+        let stats = connection?.stats ?? lastStats
+        return stats?.launches == 0 ? nil : stats
+    }
     public var status: String {
-        if connection?.isReady == true { return "WebSocket connected" }
-        return transport == "WebSocket" ? "Reconnecting" : transport
+        guard let connection else { return transport }
+        if connection.isReady { return connection.name + " connected" }
+        return transport == connection.name ? "Reconnecting" : transport
     }
     func begin(_ at: Double) {
         started = at
         previews = 0
         (duration, firstAction, firstOutput) = (nil, nil, nil)
+        (firstCommand, betweenActions, picture, lastAction, gaps) = (nil, nil, nil, nil, [])
         (requestedEffort, planningTurns, reviewTurns) = (nil, 0, 0)
         (requests, localActions, estimatedSavings, repeats) = (0, 0, 0, 0)
     }
@@ -41,21 +57,34 @@ import SkySteerCore
         if let started { duration = Int(max(0, nowMs() - started)) }
         started = nil
     }
-    func stop() { connection = nil; transport = "Idle"; finish() }
+    func stop() { lastStats = connection?.stats; connection = nil; transport = "Idle"; finish() }
     func request(effort: String, stage: AdaptiveWork.Stage, verifying: Bool) {
         requests += 1
         requestedEffort = effort
         if stage == .planning { planningTurns += 1 }
         if stage == .reviewing || verifying { reviewTurns += 1 }
     }
+    func pictured(_ frame: LiveFrame) {
+        if let capture = frame.captureMs, let encode = frame.encodeMs { picture = Int((capture + encode).rounded()) }
+    }
+    func commanded(_ ms: Double) { firstCommand = Int(max(0, ms)) }
+    /// One command's first input, however many events it takes.
+    func acted(at time: Double) {
+        if let lastAction {
+            gaps.append(time - lastAction)
+            betweenActions = Int(gaps.sorted()[gaps.count / 2].rounded())
+        }
+        lastAction = time
+    }
     func previews(_ count: Int) { previews += count }
     func posted(at time: Double) {
         guard firstAction == nil, let started else { return }
         firstAction = Int((time - started).rounded())
     }
-    func first(_ ms: Double, websocket: Bool) {
+    /// `transport` is the lasting connection the reply came over. Nil is a request of its own.
+    func first(_ ms: Double, transport: String?) {
         firstOutput = Int(max(0, ms))
-        transport = websocket ? "WebSocket" : "HTTPS"
+        self.transport = transport ?? "HTTPS"
     }
     func local(_ count: Int = 1, avoided: Int = 1) {
         localActions += count

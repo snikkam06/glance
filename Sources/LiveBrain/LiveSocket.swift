@@ -34,7 +34,7 @@ struct LiveRequest: @unchecked Sendable {
     }
 
     /// Only reuse the identical capture after a standalone wait. A similar thumbnail is insufficient.
-    private var reuseWaitFrame: Bool {
+    var reuseWaitFrame: Bool {
         detail == nil && chain?.waitFrame == LiveSocket.WaitFrame(frame)
     }
 
@@ -47,7 +47,7 @@ struct LiveRequest: @unchecked Sendable {
             configure(&body)
             onTier(body["service_tier"] as? String ?? "omitted")
             return try LiveAPI.request(options: options, key: key, body: body)
-        case .chatCompletions:
+        case .chatCompletions, .acp:
             let body = LiveAPI.chatBody(options: options, history: history, frame: frame, focus: focus)
             return try LiveAPI.chatRequest(options: options, body: body)
         }

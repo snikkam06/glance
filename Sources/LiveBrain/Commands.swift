@@ -326,6 +326,10 @@ extension Step {
         self = try parsed.scaled(from: coordinates, to: imageSize)
     }
 
+    static func number(_ value: Double) -> String {
+        value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(value)
+    }
+
     /// Converts all coordinates in this step from `space` into pixels of `imageSize`.
     public func scaled(from space: CoordinateSpace, to imageSize: CGSize) throws -> Step {
         guard space != .pixels else { return self }
@@ -370,8 +374,9 @@ extension Step {
             }
             converted = .draw(kind, from: CGPoint(x: x, y: y), to: CGPoint(x: toX, y: toY), label: label, via: vertices)
         case .answer(let text, let at?):
-            let (px, py) = try point(at.x, at.y)
-            converted = .answer(text, at: CGPoint(x: px, y: py))
+            // Two numbers outside the picture were the start of the reply, not a point.
+            let point = space.pointToPixels(at, imageSize: imageSize)
+            converted = .answer(point == nil ? "\(Self.number(at.x)) \(Self.number(at.y)) \(text)" : text, at: point)
         case .type, .key, .openApp, .wait, .listApps, .inspect(nil), .askUser, .note, .rewriteNotes, .figure, .answer(_, nil), .done, .finish, .cancelCurrentTask:
             converted = command
         }
@@ -525,6 +530,19 @@ public struct LiveProfile: Sendable, Equatable {
         sendsTaskLog: false
     )
 
+    /// All that OpenAI has, in the coordinates Gemini answers with.
+    public static let antigravity = LiveProfile(
+        instructions: LivePrompt.scaled(LivePrompt.instructions),
+        allowedCommands: openAI.allowedCommands,
+        coordinates: .thousandths,
+        maxImages: openAI.maxImages,
+        maxCommandsPerTurn: openAI.maxCommandsPerTurn,
+        bufferUntilStreamEnds: false,
+        defaultMaxTurns: nil,
+        pushesBackOnStuck: true,
+        sendsTaskLog: false
+    )
+
     public static let localCommands: Set<String> = [
         "click", "key", "type", "wait", "done", "finish", "ask_user", "cancel_current_task",
     ]
@@ -546,6 +564,7 @@ public struct LiveProfile: Sendable, Equatable {
     public static func forProvider(_ provider: ModelProvider, coordinates: CoordinateSpace = .standard) -> LiveProfile {
         switch provider {
         case .openAI: return .openAI
+        case .antigravity: return .antigravity
         case .local: return .local(coordinates: coordinates)
         }
     }

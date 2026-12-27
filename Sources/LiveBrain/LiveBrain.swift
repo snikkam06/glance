@@ -71,8 +71,9 @@ public struct Sent: Sendable {
     private let onEvent: (LabEvent) -> Void
     private let reader: LiveReader
     /// The session's lasting connection. Nil means HTTPS for every request.
-    private let socket: LiveSocket?
-    private let previewSocket: LiveSocket?
+    private let socket: (any LiveTransport)?
+    /// A second one for observations while the user speaks, which must never hold up or end up in a command request.
+    private let previewSocket: (any LiveTransport)?
     /// What the next request may go on from instead of carrying the whole context.
     private var chain: LiveSocket.Chain?
     /// After a transient fallback, reconnect alongside HTTPS. Only use the connection once ready.
@@ -100,6 +101,7 @@ public struct Sent: Sendable {
     /// What the open task was asked and has done.
     private var ledger = Ledger()
     private let advice = StrategyAdvice()
+    private var usesSubscription: Bool { options.provider == .antigravity || options.provider == .openAI && key == PlanAccess.reference }
     private var adaptive: Bool { options.adaptiveReasoning && options.provider == .openAI }
     /// Commands sent since the newest picture the model has seen, with what already shows that they worked.
     private var unseen: [(id: Int, evidence: Executor.Evidence)] = []
@@ -142,21 +144,37 @@ public struct Sent: Sendable {
     public init(options: LiveOptions, key: String, frames: LiveFrameSource, desktop: LiveDesktop, sink: any InputSink,
                 gate: LiveGate = LiveGate(), log: LiveRunLog?, onEvent: @escaping (LabEvent) -> Void, reader: LiveReader? = nil,
                 connect: (@Sendable () throws -> any ResponsesChannel)? = nil, recorder: SessionRecorder? = nil,
-                performance: LivePerformance? = nil) {
+                performance: LivePerformance? = nil, agent: (@Sendable (_ instructions: String) throws -> any AgentChannel)? = nil) {
         (self.options, self.key, self.frames, self.desktop, self.gate, self.log, self.onEvent)
             = (options, key, frames, desktop, gate, log, onEvent)
         self.recorder = recorder
         self.performance = options.liveMode ? performance : nil
         let plan = key == PlanAccess.reference
-        socket = options.provider.usesWebSocket ? connect.map { LiveSocket(log: log, singleStream: plan, keepWarm: options.liveMode, connect: $0) } : nil
         // A speculative observation must never consume or retire the warmed command connection.
-        previewSocket = plan && options.provider.usesWebSocket ? connect.map { LiveSocket(steers: options.liveMode, singleStream: true, connect: $0) } : nil
+        switch options.provider.wireFormat {
+        case .responses:
+            socket = connect.map { LiveSocket(log: log, singleStream: plan, keepWarm: options.liveMode, connect: $0) }
+            previewSocket = plan ? connect.map { LiveSocket(steers: options.liveMode, singleStream: true, connect: $0) } : nil
+        case .acp:
+            func link(preview: Bool) -> AntigravityLink? {
+                let instructions = LivePrompt.agent(options, preview: preview)
+                return agent.map { agent in
+                    AntigravityLink(model: options.model, thinking: options.geminiThinking, continues: options.continuesConversation,
+                                    log: preview ? nil : log) { try agent(instructions) }
+                }
+            }
+            socket = options.isOneShot ? nil : link(preview: false)
+            previewSocket = options.isOneShot ? nil : link(preview: true)
+        case .chatCompletions: (socket, previewSocket) = (nil, nil)
+        }
         let provider = options.provider
         let defaultSession = LiveAPI.session(for: provider)
         self.reader = reader ?? { request, log, first, line in
             switch provider.wireFormat {
             case .responses:
                 try await LiveAPI.read(request, log: log, session: defaultSession, onFirst: first, onLine: line)
+            case .acp:
+                try await Antigravity.read(request, model: options.model, thinking: options.geminiThinking, first: first, line: line)
             case .chatCompletions:
                 try await LiveAPI.readChat(request, localAddress: provider.destinationAddress, log: log,
                                            session: defaultSession, onFirst: first, onLine: line)
@@ -183,6 +201,8 @@ public struct Sent: Sendable {
     }
 
     public var isTaskOpen: Bool { taskOpen }
+    /// A request would find the connection open. A provider without one is always as ready as it gets.
+    var isConnected: Bool { socket?.isReady ?? true }
     /// Whether there is unfinished work to go on with.
     public var canContinue: Bool { !taskOpen && interrupted != nil }
 
@@ -191,6 +211,8 @@ public struct Sent: Sendable {
         log?.write("session_started", ["build": BuildInfo.revision, "independent": desktop.applicationPID != nil])
         performance?.attach(socket)
         socket?.open()
+        // Starting a process takes a second or two, too long to begin with the first words.
+        if options.previews, options.provider.wireFormat == .acp { previewSocket?.open() }
         loop = Task { [weak self] in await self?.runLoop() }
     }
 
@@ -209,10 +231,12 @@ public struct Sent: Sendable {
         guard gate.currentSpeech(ticket, revision), pending.isEmpty, !stopRequested else { return }
         let flight = flights[ticket] ?? newFlight(ticket)
         flights[ticket] = flight
-        let options = options, socket = previewSocket ?? socket, key = key, read = reader
+        // Only an OpenAI API key has separate lanes for this on the command connection.
+        let options = options, socket = previewSocket ?? (options.provider.usesWebSocket ? socket : nil), key = key, read = reader
+        let isOffered = options.provider.supportsPreviews && (socket != nil || options.provider.usesWebSocket)
         let subject = (taskOpen ? ledger : interrupted?.ledger)?.subject
         flight.update(text, revision: revision, live: options.liveMode, socket: socket) { words, frame, steering in
-            guard options.provider == .openAI, !Task.isCancelled else { return nil }
+            guard isOffered, !Task.isCancelled else { return nil }
             let context = subject.map { "Task being updated (reference only): \($0)\n" } ?? ""
             let preview = options.liveMode ? await Task.detached { frame.overview() }.value : frame
             guard !Task.isCancelled else { return nil }
@@ -556,7 +580,7 @@ public struct Sent: Sendable {
                                                session: URLSession? = nil) async throws -> CoordinateSpace {
         try config.validate()
         try Task.checkCancellation()
-        var options = LiveOptions(config: config)
+        var options = LiveOptions(config: config).oneShot()
         options.coordinates = .thousandths
         let profile = options.profile
         let jpeg = try ImageEncoder.jpeg(marker.frame())
@@ -574,6 +598,9 @@ public struct Sent: Sendable {
         }
         let collector = LineCollector()
         let readTask = Task {
+            if config.provider == .antigravity {
+                return try await Antigravity.read(request, model: config.model, thinking: config.geminiThinking, first: {}, line: { collector.add($0) })
+            }
             try await LiveAPI.readChat(request, localAddress: config.provider.destinationAddress, log: nil,
                                        session: session ?? LiveAPI.session(for: config.provider),
                                        onFirst: {}, onLine: { collector.add($0) })
@@ -624,6 +651,7 @@ public struct Sent: Sendable {
             .map { marker.accepts($0) } ?? false
         switch (asPixels, asThousandths) {
         case (true, false):
+            guard config.provider != .antigravity else { throw ProviderError.visionCheckFailed("Gemini must use 0–1000 coordinates") }
             return .pixels
         case (false, true):
             return .thousandths
@@ -775,7 +803,7 @@ public struct Sent: Sendable {
                 }
                 // A typed Send or final-only voice command can use the same
                 // checked launch path. Never consume the prefix of a longer task.
-                guard standalone, options.liveMode, options.provider == .openAI, key == PlanAccess.reference,
+                guard standalone, options.liveMode, usesSubscription,
                       desktop.applicationPID == nil, words.sent?.focusReady != false,
                       let route = VoiceNavigation.directLaunch(words.text) else { return nil }
                 return (words, newFlight(words.utterance), route)
@@ -1020,6 +1048,7 @@ public struct Sent: Sendable {
             guard let self else { return }
             (lastInputAt, posted, acted) = (time, true, true)
             performance?.posted(at: time)
+            performance?.acted(at: time)
             performance?.local(avoided: first ? 1 : 0)
             let id = ledger.queue(action.name)
             ledger.settle(id, .sent)
@@ -1099,7 +1128,7 @@ public struct Sent: Sendable {
         let profile = options.profile
         var request = LiveRequest(options: options, history: history, frame: frame, chain: chain)
         chain = nil
-        request.avatarCues = options.provider == .openAI && !verifying && !ledger.work.readOnly
+        request.avatarCues = options.provider.supportsPreviews && !options.isOneShot && !verifying && !ledger.work.readOnly
         let front = desktop.frontApp(), focus = desktop.focusedElement()
         if desktop.applicationPID != nil {
             request.focus = Self.independentFocus + (front?.bundleID.map { " Selected app: \($0)." } ?? "")
@@ -1180,7 +1209,9 @@ public struct Sent: Sendable {
         let bufferUntilStreamEnds = profile.bufferUntilStreamEnds
         streaming = true
         let turn = turnCount, run = self.run, started = nowMs()
-        performance?.request(effort: options.effort, stage: ledger.work.stage, verifying: verifying && ledger.work.brief != nil)
+        performance?.request(effort: options.geminiThinking ?? options.effort, stage: ledger.work.stage, verifying: verifying && ledger.work.brief != nil)
+        performance?.pictured(frame)
+        if let capture = frame.captureMs, let encode = frame.encodeMs { log?.write("screen_ready", ["capture_ms": capture, "picture_ms": encode]) }
         let received = recorder?.isRecording(taskCount) == true ? ReceivedReply() : nil
         emit(LabEvent(.request, run: run, turn: turn, frameID: frame.id))
         // Reading on its own task keeps arrival times right while a command is still running.
@@ -1203,7 +1234,7 @@ public struct Sent: Sendable {
                 }
                 do {
                     guard let socket else { throw LiveSocket.Unavailable(reason: "") }
-                    box.chain = try await socket.respond(sending, log: log, onFirst: first, onLine: line)
+                    box.chain = try await socket.respond(sending, steering: nil, log: log, onFirst: first, onLine: line)
                 } catch let problem as LiveSocket.Unavailable {
                     if let socket {
                         box.fellBack = true
@@ -1265,17 +1296,21 @@ public struct Sent: Sendable {
         var batch: [LiveCommand] = []
         var conditioned = false
         var directive: AdaptiveWork.Directive?
-        var lost: Error?
+        var lost: Error?, hasLine = false
         do { for try await piece in pieces {
             // The user changed the plan, started speaking or stopped, so the rest of it must not run, whether or not it
             // has already arrived.
             if !pending.isEmpty || stopRequested || speaking || readerTask.isCancelled || self.run != run { break }
             guard case .line(let line, let arrived) = piece else {
                 if case .first(let at) = piece {
-                    performance?.first(at - started, websocket: socket != nil && !box.fellBack)
+                    performance?.first(at - started, transport: box.fellBack ? nil : socket?.name)
                     emit(LabEvent(.firstDelta, run: run, turn: turn, frameID: frame.id, ms: at - started))
                 }
                 continue
+            }
+            if !hasLine {
+                hasLine = true
+                performance?.commanded(arrived - started)
             }
             let commandLimit = min(options.maxCommandsPerTurn, profile.maxCommandsPerTurn)
             // A control line is terminal. Drain the stream for reuse, never dispatch
@@ -1517,7 +1552,7 @@ public struct Sent: Sendable {
                     // Two numbers outside the picture were the start of the reply, not a point: the bubble goes beside
                     // the capsule and keeps them.
                     let point = at.flatMap { frame.geometry.point($0.x, $0.y) }
-                    let reply = at != nil && point == nil ? "\(Self.number(at!.x)) \(Self.number(at!.y)) \(text)" : text
+                    let reply = at != nil && point == nil ? "\(Step.number(at!.x)) \(Step.number(at!.y)) \(text)" : text
                     if marks.isEmpty, let point {
                         marks.append(ScreenMark(kind: .point, start: point, end: point))
                     }
@@ -1651,7 +1686,10 @@ public struct Sent: Sendable {
             log?.command(step, outcome, on: frame, current: latest, position: commands, readyAt: arrived, action: action, state: state,
                          utterance: utterance, guardMs: lastGuardMs, posted: executor.posted, wokeEarly: executor.wokeEarly,
                          unreadable: executor.unreadable, systemPointer: executor.systemPointer)
-            if executor.posted != nil { posted = true }
+            if let post = executor.posted {
+                posted = true
+                performance?.acted(at: post.first)
+            }
             switch outcome {
             case .executed:
                 if step.name != "wait" {
@@ -1885,10 +1923,6 @@ public struct Sent: Sendable {
         if let lost, ending == nil, !isCancelled, !speaking, self.run == run { throw lost }
         if isVoid { pacing.menu = nil }
         return (ending, isCancelled, pacing)
-    }
-
-    private static func number(_ value: Double) -> String {
-        value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(value)
     }
 
     private func readerEnded(_ turn: Int) { if turn == turnCount { streaming = false } }

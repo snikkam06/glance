@@ -4,22 +4,32 @@ import Providers
 import SkySteerCore
 
 enum BenchmarkScene: String {
-    case simple, correction, ambiguous, moved
+    case simple, correction, ambiguous, moved, sequence, recall
+
+    /// Clicks that finish the scene. The picture after the last one shows Complete.
+    var steps: Int { self == .sequence ? Self.order.count : 2 }
+    /// The order `sequence` asks for, which is not the one on screen.
+    static let order = ["Cedar", "Alpha", "Delta", "Bravo"]
+    private static let grid = ["Alpha", "Bravo", "Cedar", "Delta"]
 
     var instruction: String {
         switch self {
         case .simple: return "Click Next once. When the Finish button appears, click it once. Confirm when Complete is visible. Use only clicks."
         case .correction: return "Click Next, then choose the left option on the next screen. Check for Complete."
         case .ambiguous: return "Click Next, then click the blue option on the next screen. Check for Complete."
+        case .sequence: return "Click Cedar, Alpha, Delta and Bravo in that order, each once. Check for Complete. Use only clicks."
+        case .recall: return "Click Next, then select the option that matches the code shown next to Next. Check for Complete."
         case .moved: return "Click Next, then select the option with the larger number. Check for Complete."
         }
     }
 
     func labels(_ frame: Int) -> [String] {
+        if self == .sequence { return frame < steps ? Self.grid : ["Complete"] }
         guard frame == 1 || frame == 3 else { return [BenchmarkScreen.labels[frame]] }
         switch self {
-        case .simple: return ["Finish"]
+        case .simple, .sequence: return ["Finish"]
         case .correction, .ambiguous: return ["Lake", "Hill"]
+        case .recall: return ["4871", "4817"]
         case .moved: return frame == 1 ? ["825", "142"] : ["142", "825"]
         }
     }
@@ -44,7 +54,7 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
     private var clarified = false
     init(scene: BenchmarkScene = .simple) {
         self.scene = scene
-        images = (0...(scene == .moved ? 3 : 2)).map { Self.render($0, scene: scene) }
+        images = (0...(scene == .moved ? 3 : scene.steps)).map { Self.render($0, scene: scene) }
     }
     func scheduleMove() {
         lock.withLock { if moveAt == nil { moveAt = nowMs() + 120 } }
@@ -54,10 +64,15 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
     private func moved(_ time: Double) -> Bool { time >= (moveAt ?? .infinity) }
     static func buttons(_ scene: BenchmarkScene, _ frame: Int) -> [(String, CGRect)] {
         let labels = scene.labels(frame)
+        if labels.count == 4 {
+            return labels.enumerated().map { ($1, CGRect(x: $0 % 2 == 0 ? 160 : 560, y: $0 < 2 ? 120 : 376, width: 240, height: 104)) }
+        }
+        if scene == .sequence { return [(labels[0], rect(2))] }
         return labels.enumerated().map { ($1, rect(labels.count == 1 ? frame : $0)) }
     }
     var result: (step: Int, errors: Int) { lock.withLock { (posts.count, wrong) } }
     var firstInput: Double? { lock.withLock { posts.first } }
+    var inputs: [Double] { lock.withLock { posts } }
     private func tick(_ time: Double) -> Int { Int((time - start) / Self.interval) }
     private func visible(at time: Double) -> Int { posts.filter { tick($0) < tick(time) }.count }
     var checkedAt: Double { start + Double(tick(nowMs())) * Self.interval }
@@ -77,7 +92,16 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
     func perform(_ action: InputAction) throws {
         try lock.withLock {
             let now = nowMs(), step = posts.count
-            let allowed = step == 0 || scene == .simple || (scene == .moved ? moved(now) : clarified)
+            if scene == .sequence {
+                guard step < scene.steps, case .click(let p, 1) = action,
+                      Self.buttons(scene, 0).first(where: { $0.0 == BenchmarkScene.order[step] })?.1.contains(p) == true else {
+                    wrong += 1
+                    throw Rejection.invalid
+                }
+                posts.append(now)
+                return
+            }
+            let allowed = step == 0 || scene == .simple || scene == .recall || (scene == .moved ? moved(now) : clarified)
             guard allowed, step < 2, visible(at: now) == step, case .click(let p, 1) = action, Self.rect(step).contains(p) else {
                 wrong += 1
                 throw Rejection.invalid
@@ -94,8 +118,18 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
                             space: color, bitmapInfo: layout)!
         ctx.setFillColor(CGColor(gray: 0.97, alpha: 1))
         ctx.fill(bounds)
-        for (label, button) in buttons(scene, index) {
-            ctx.setFillColor(CGColor(red: 0.1, green: index == 2 ? 0.5 : 0.28, blue: index == 2 ? 0.23 : 0.78, alpha: 1))
+        if scene == .recall, index == 0 {
+            // Only here, so the next screen has to be answered from memory.
+            let code = CTLineCreateWithAttributedString(NSAttributedString(string: "Code 4817", attributes: [
+                .font: NSFont.systemFont(ofSize: 34, weight: .semibold), .foregroundColor: NSColor.black]))
+            ctx.textPosition = CGPoint(x: 560, y: 288)
+            CTLineDraw(code, ctx)
+        }
+        for (label, place) in buttons(scene, index) {
+            // The context counts from the bottom, the screen from the top.
+            let button = CGRect(x: place.minX, y: bounds.height - place.maxY, width: place.width, height: place.height)
+            let isDone = scene == .sequence ? index == scene.steps || BenchmarkScene.order.prefix(index).contains(label) : index == 2
+            ctx.setFillColor(CGColor(red: 0.1, green: isDone ? 0.5 : 0.28, blue: isDone ? 0.23 : 0.78, alpha: 1))
             ctx.addPath(CGPath(roundedRect: button, cornerWidth: 12, cornerHeight: 12, transform: nil))
             ctx.fillPath()
             let title = NSAttributedString(string: label, attributes: [
@@ -115,10 +149,14 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
 
 @MainActor final class BenchmarkDesktop: LiveDesktop {
     let screen: BenchmarkScreen
-    let buttons = (0...2).map { _ in ElementRef(pid: 42, role: "AXButton", object: NSObject()) }
+    let buttons = (0...3).map { _ in ElementRef(pid: 42, role: "AXButton", object: NSObject()) }
     init(_ screen: BenchmarkScreen) { self.screen = screen }
     func target(at point: CGPoint) -> LiveTarget {
-        guard let frame = screen.latest?.id, frame != 2 else { return LiveTarget() }
+        guard let frame = screen.latest?.id, frame != screen.scene.steps else { return LiveTarget() }
+        if screen.scene == .sequence {
+            guard let slot = BenchmarkScreen.buttons(.sequence, frame).firstIndex(where: { $0.1.contains(point) }) else { return LiveTarget() }
+            return LiveTarget(label: BenchmarkScreen.buttons(.sequence, frame)[slot].0, isPassword: false, pid: 42, element: buttons[slot])
+        }
         for (label, rect) in BenchmarkScreen.buttons(screen.scene, frame) where rect.contains(point) {
             let slot = frame == 0 ? 0 : rect == BenchmarkScreen.rect(0) ? 2 : 1
             return LiveTarget(label: label, isPassword: false, pid: 42, element: buttons[slot])

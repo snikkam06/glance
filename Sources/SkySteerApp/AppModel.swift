@@ -561,7 +561,7 @@ import SkySteerCore
             notice = Self.localVoiceNotice
             return
         }
-        guard let key = draft.resolvedKey(environment: backend.environment) else {
+        guard let key = draft.provider == .antigravity ? "" : draft.resolvedKey(environment: backend.environment) else {
             notice = "Connect your model first. You can still type."
             return
         }

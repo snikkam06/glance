@@ -8,7 +8,7 @@ enum TraceSchema {
         "task_started", "words_used", "task_ended", "task_stopped", "send_dropped", "done_without_action",
         "text_submitted", "partial_submitted", "speech_hold", "prime_done",
         "request_sent", "first_output", "response_done", "request_failed", "stream_cancelled",
-        "request_accepted", "request_uploaded", "request_retried", "transport_fallback", "socket_opened", "socket_closed",
+        "screen_ready", "first_thought", "request_accepted", "request_uploaded", "request_retried", "transport_fallback", "socket_opened", "socket_closed",
         "command_ready", "command_executed", "command_refused", "line_rejected", "no_command",
         // Only in logs of versions that asked for approval.
         "approval_asked", "approval_answered",
@@ -31,6 +31,8 @@ enum TraceSchema {
     static let amounts: Set<String> = [
         "wait_ms", "connect_ms", "encode_ms", "body_bytes", "guard_ms", "first_output_ms", "position", "changed_cells", "patch_changed", "text_length", "posts",
         "input_tokens", "cached_tokens", "output_tokens", "action", "sent", "verified", "not_done", "line", "lines", "streak", "notes_length",
+        // Of the capture behind a request, and of an agent process.
+        "capture_ms", "picture_ms", "process_ms", "initialize_ms", "session_ms", "dispatch_ms", "thought_tokens", "tokens_per_s",
         "alive_ms", "idle_ms", "requests", "earlier_screens", "pushbacks",
     ]
     /// Needed to sort lines into tasks. Never exported.
@@ -65,7 +67,7 @@ enum TraceSchema {
         "state": Set(ActionRecord.State.allCases.map(\.rawValue)),
         "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)).union(["open_site"]),
         "reason": reasons, "outcome": outcomes,
-        "failure": failures, "transport": ["ws", "http"], "host": ["api.openai.com", "127.0.0.1"],
+        "failure": failures, "transport": ["ws", "http", "acp"], "host": ["api.openai.com", "127.0.0.1", "antigravity"],
         "phase": ["direct", "planning", "working", "reviewing", "checkpoint", "recovery", "verification"],
         "sent_tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale", "omitted"],
         // The tier the server says it used.
