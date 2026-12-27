@@ -19,8 +19,14 @@ final class AntigravitySetupTests: XCTestCase {
         XCTAssertTrue(config.provider.supportsVoice)
         XCTAssertFalse(config.provider.supportsWarmUp)
         XCTAssertFalse(config.provider.usesWebSocket)
+        XCTAssertTrue(config.usesSubscription)
+        XCTAssertTrue(config.provider.supportsPreviews)
+        XCTAssertTrue(draft.offersLiveMode)
         XCTAssertEqual(config.coordinates, .thousandths)
         draft.provider = .openAI
         XCTAssertEqual(draft.resolvedKey(environment: [:]), PlanAccess.reference)
+        XCTAssertTrue(draft.offersLiveMode)
+        draft.plan = false
+        XCTAssertFalse(draft.offersLiveMode, "an API key stays with standard timing")
     }
 }

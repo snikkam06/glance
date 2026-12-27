@@ -89,6 +89,43 @@ public enum LivePrompt {
         """ + CommandSpec.all.map(\.usage).joined(separator: "\n")
     }
 
+    // The only places where the shared instructions and command list name a unit.
+    static let units = [
+        ("Coordinates are pixels of that image, origin at the top left.",
+         "Coordinates run from 0 to 1000 across the width and from 0 to 1000 down the height of that image, origin at the top left."),
+        ("Use whole-image pixels, short labels", "Use whole-image coordinates, short labels"),
+    ]
+
+    /// The same instructions for a model that points with 0 to 1000 coordinates.
+    static func scaled(_ text: String) -> String {
+        units.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    }
+
+    /// Gemini always thinks before it answers, at the user's level. In 12 synthetic first turns each, this cut the median
+    /// thinking from 200 to 124 tokens and the first command from 1.9 to 1.6 s, with every click still right.
+    private static let pace = """
+        Answer fast: the user is waiting for every reply. When the next step is visible, write its command at once, without weighing \
+        alternatives or rechecking coordinates. Take more time only when the screen leaves the choice open.
+
+        """
+
+    /// The system prompt of an agent process, which cannot change from one request to the next. A preview process only
+    /// ever gets the read-only one, so nothing it says can be a command.
+    static func agent(_ options: LiveOptions, preview: Bool) -> String {
+        let base = (preview ? "" : pace) + (options.liveMode ? live(options.promptVariant) : instructions)
+        // The last line runs once its line break is here. Without one it waits for the end of the turn.
+        return compose(scaled(base), preview: preview, probe: false, avatar: true,
+                       task: preview ? nil : "End every line with a line break, the last one too.")
+    }
+
+    static func live(_ variant: LiveOptions.PromptVariant) -> String {
+        switch variant {
+        case .original: return baselineLive
+        case .recovery: return recoveryLive
+        case .current: return liveInstructions
+        }
+    }
+
     /// Short prompt for a local model: keeps core safety rules and lists only the local command subset.
     public static func localInstructions(coordinates: CoordinateSpace) -> String {
         let coordLine: String

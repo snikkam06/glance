@@ -5,20 +5,45 @@ import LiveBrain
 /// Explicit diagnostics only. No desktop, microphone, API keys or input actions.
 enum SpeedProbe {
     /// Reuse the signed-in session without refreshing or writing it from a second process.
-    static func checkSocket() async -> String {
-        let settings = UserDefaults.standard
-        guard settings.string(forKey: "billing") != "key",
+    private static func signIn() -> Bool {
+        guard UserDefaults.standard.string(forKey: "billing") != "key",
               let saved = PlanStore.load(), let data = Data(base64Encoded: saved),
               let session = try? JSONDecoder().decode(PlanAuth.Session.self, from: data),
-              session.expiry.timeIntervalSinceNow > 60 else { return "Sign in to ChatGPT first." }
+              session.expiry.timeIntervalSinceNow > 60 else { return false }
         PlanAccess.shared.replace(session.access, until: session.expiry)
-        defer { PlanAccess.shared.replace(nil) }
+        return true
+    }
+
+    /// Synthetic tasks with one provider, on the user's plan and with the model and level chosen in Settings.
+    static func compare(_ name: String, rounds: Int, scene: String? = nil) async -> String {
+        guard let target = ProviderBenchmark.Target(rawValue: name) else {
+            return "Use --benchmark-provider with one of: " + ProviderBenchmark.Target.allCases.map(\.rawValue).joined(separator: ", ")
+        }
+        guard target != .chatGPT else {
+            guard signIn() else { return "Sign in to ChatGPT first." }
+            defer { PlanAccess.shared.replace(nil) }
+            return await ProviderBenchmark.run(target, options: LiveOptions(config: planConfig()), rounds: rounds, only: scene)
+        }
+        guard let model = UserDefaults.standard.string(forKey: "geminiModel"), !model.isEmpty else { return "Choose a Gemini model first." }
+        let config = ProviderConfig(provider: .antigravity, model: model, coordinates: .thousandths,
+                                    geminiThinking: UserDefaults.standard.string(forKey: "geminiThinking").flatMap { $0.isEmpty ? nil : $0 })
+        return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene)
+    }
+
+    private static func planConfig() -> ProviderConfig {
+        let settings = UserDefaults.standard
         let model = settings.string(forKey: "model") ?? OpenAIModel.terra.id
         let defaultEffort: ReasoningEffort = model == OpenAIModel.terra.id ? .noReasoning : .standard
-        let config = ProviderConfig(model: model,
+        return ProviderConfig(model: model,
                                     apiKey: PlanAccess.reference,
                                     effort: settings.string(forKey: "effort").flatMap(ReasoningEffort.init) ?? defaultEffort,
                                     speed: settings.string(forKey: "requestedSpeed").flatMap(ServiceSpeed.init) ?? .fast)
+    }
+
+    static func checkSocket() async -> String {
+        guard signIn() else { return "Sign in to ChatGPT first." }
+        defer { PlanAccess.shared.replace(nil) }
+        let config = planConfig()
         if CommandLine.arguments.contains("--benchmark-challenges") {
             let recovery = CommandLine.arguments.contains("--against-v2")
             return await PlanSocketCheck.benchmark(options: LiveOptions(config: config),

@@ -51,6 +51,8 @@ public struct LiveFrame: Sendable {
     public let height: Int
     /// The capture this image was scaled down from. Nil for frames that never had one, such as `SyntheticScreen`.
     let original: OriginalBuffer?
+    /// How long macOS took to hand the capture over, and scaling and encoding it after that, in ms. Nil outside a real capture.
+    var captureMs: Double?, encodeMs: Double?
 
     public init(id: Int, jpeg: Data, geometry: LiveGeometry, capturedAt: Double, signature: [UInt8] = [],
                 pixels: [UInt8] = [], width: Int = 0, height: Int = 0, original: OriginalBuffer? = nil) {
@@ -367,7 +369,9 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
             if geometry.applicationPID != nil, let newest, capturedAt < newest.capturedAt { return nil }
             return nextID + 1
         }
-        guard let next, let frame = scaler.frame(id: next, from: buffer, geometry: geometry, capturedAt: capturedAt) else { return }
+        let received = nowMs()
+        guard let next, var frame = scaler.frame(id: next, from: buffer, geometry: geometry, capturedAt: capturedAt) else { return }
+        (frame.captureMs, frame.encodeMs) = (received - capturedAt, nowMs() - received)
         if observes { scene.see(frame) }
         // `newest` is replaced first, so a frame nobody else refers to gives its original back before any are counted.
         lock.withLock {

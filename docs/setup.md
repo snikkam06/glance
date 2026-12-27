@@ -97,9 +97,11 @@ For a companion between tasks, enable **Settings → Work in → Follow my point
 3. In **Connect a Model**, select **Gemini**. Choose a **Model** and **Thinking** level from the options Antigravity reports for your account. Click the refresh arrow to reload the list. Glance remembers both choices separately from ChatGPT. Click **Check Model** after changing either choice. This uses quota to test a synthetic image. If sign-in expires, repeat step 2.
 4. Review the disclosure before **Start Now**. Switch back to **OpenAI → ChatGPT** to use your existing ChatGPT settings.
 
-Apple Speech transcribes audio on this Mac. Gemini receives final text and selected images through Google Antigravity. **Antigravity may save conversations and screenshots locally even when Glance recording is off.** Manage that history separately with [Antigravity conversations](https://antigravity.google/docs/cli/conversations/). Review your global CLI hooks before use because [ACP can run configured hooks](https://antigravity.google/docs/ide/extensions/acp/).
+Apple Speech transcribes audio on this Mac. Gemini receives text and selected images through Google Antigravity. With **Act while speaking** on, that includes partial text and up to two screenshots before you finish a sentence. **Antigravity may save conversations and screenshots locally even when Glance recording is off.** Manage that history separately with [Antigravity conversations](https://antigravity.google/docs/cli/conversations/). Review your global CLI hooks before use because [ACP can run configured hooks](https://antigravity.google/docs/ide/extensions/acp/).
 
-Glance starts a fresh ACP process for each turn, requests a custom agent with no tools, rejects permission requests, and accepts only completed replies through the usual input checks. This adds startup time. Live Mode, partial speech previews and OpenAI speed controls are unavailable with Gemini.
+**Start Now** opens one ACP process and keeps it until **End Session**. It uses a custom agent with no tools and rejects permission requests. Each complete command line goes through the usual input checks as it arrives. Each request starts a fresh conversation in that process and carries the text of the task, its notes and up to three earlier screens. Antigravity often answers seconds later when a conversation goes on. If the process ends, Glance starts it again.
+
+[Live Mode](live-mode.md) and **Act while speaking** work as with ChatGPT. Voice previews have a second process with read-only instructions, which uses about 200 MB of memory while **Act while speaking** is on. [Adaptive reasoning](live-mode.md#adaptive-reasoning), speed tiers and thinking level None are unavailable with Gemini.
 
 ## Use a local model
 

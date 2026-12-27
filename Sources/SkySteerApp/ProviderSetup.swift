@@ -58,6 +58,12 @@ struct ProviderDraft: Equatable {
         }
     }
 
+    /// The provider's name in short notices.
+    var service: String { provider == .antigravity ? "Gemini" : plan ? "ChatGPT" : "OpenAI" }
+
+    /// Live Mode sends more requests, so it is offered only as part of a plan.
+    var offersLiveMode: Bool { provider == .antigravity || provider == .openAI && plan }
+
     /// Destination host/address shown in the footer disclosure.
     var destinationAddress: String {
         switch provider {

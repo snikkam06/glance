@@ -178,7 +178,7 @@ enum VoiceNavigation: Equatable {
         steer = nil
     }
 
-    func update(_ text: String, revision: Int, live: Bool, socket: LiveSocket?,
+    func update(_ text: String, revision: Int, live: Bool, socket: (any LiveTransport)?,
                 plan: @escaping @Sendable (String, LiveFrame, LiveSteering?) async -> String?) {
         liveMode = live
         guard gate.currentSpeech(ticket, revision) else { return }

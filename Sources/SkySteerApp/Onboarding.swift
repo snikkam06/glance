@@ -466,6 +466,17 @@ private struct PerformanceSummary: View {
         }
     }
 
+    /// Of a provider that runs as a process on this Mac.
+    @ViewBuilder private func connection(_ stats: TransportStats) -> some View {
+        let ms = { (value: Double?) in value.map { "\(Int($0.rounded()))" } ?? "—" }
+        Divider()
+        metric("Process / handshake / session", "\(ms(stats.processMs)) / \(ms(stats.initializeMs)) / \(ms(stats.sessionMs)) ms")
+        metric("Encode / send · latest turn", "\(ms(stats.encodeMs)) / \(ms(stats.dispatchMs)) ms")
+        metric("Requests on an open connection", "\(stats.reused) of \(stats.requests)")
+        metric("Launches / recoveries", "\(stats.launches) / \(stats.recoveries)")
+        metric("Output speed · latest turn", stats.tokensPerSecond.map { String(format: "%.0f tokens/s", $0) } ?? "—")
+    }
+
     var body: some View {
         DisclosureGroup {
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
@@ -476,6 +487,9 @@ private struct PerformanceSummary: View {
                         return $0 == 0 ? "<1 ms" : "\($0) ms"
                     } ?? "—")
                     metric("First output · latest turn", metrics.firstOutput.map { "\($0) ms" } ?? "—")
+                    metric("First command · latest turn", metrics.firstCommand.map { "\($0) ms" } ?? "—")
+                    metric("Between actions · median", metrics.betweenActions.map { "\($0) ms" } ?? "—")
+                    metric("Screen capture and encoding", metrics.picture.map { "\($0) ms" } ?? "—")
                     metric("Task time", (metrics.started.map { Int(nowMs() - $0) } ?? metrics.duration)
                         .map { String(format: "%.1f s", Double($0) / 1000) } ?? "—")
                     metric("Model turns / voice previews", "\(metrics.requests) / \(metrics.previews)")
@@ -484,6 +498,7 @@ private struct PerformanceSummary: View {
                     metric("Locally resolved actions", "\(metrics.localActions)")
                     metric("Model turns avoided · estimate", "\(metrics.estimatedSavings)")
                     metric("Repeated actions held back", "\(metrics.repeats)")
+                    if let stats = metrics.connectionStats { connection(stats) }
                 }
                 .padding(.top, 6)
             }
@@ -541,28 +556,30 @@ struct PreferencesCard: View {
                     .font(Theme.label)
                 }
             }
-            if model.draft.provider == .openAI {
+            if model.draft.provider != .local {
                 HStack(spacing: Theme.medium) {
                     Text("Act while speaking").font(Theme.heading)
                     Spacer(minLength: 0)
                     Text("Shares partial text and screens").font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
-                .help("Start navigation early. OpenAI can receive partial text and screen images. Audio stays on this Mac.")
-                if model.draft.plan {
+                .help("Start navigation early. \(model.draft.provider == .antigravity ? "Google" : "OpenAI") can receive partial text and screen images. Audio stays on this Mac.")
+                if model.draft.offersLiveMode {
                     Divider()
                     HStack {
                         Label("Live Mode", systemImage: "waveform.path.ecg").font(Theme.heading)
                         Spacer()
-                        Text("ChatGPT").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        Text(model.draft.service).font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         Toggle("Live Mode", isOn: $liveMode).labelsHidden().toggleStyle(.switch).controlSize(.small)
                             .disabled(model.hasLive || model.starting)
                     }
                     Text(model.hasLive ? "End Execute to change modes. Voice stays on this Mac." :
-                        liveMode ? "Checks screen changes and controls on this Mac. Selected screenshots and text go to ChatGPT." :
+                        liveMode ? "Checks screen changes and controls on this Mac. Selected screenshots and text go to \(model.draft.service)." :
                         "Uses standard screen timing. Voice stays on this Mac.")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                     if liveMode { PerformanceSummary() }
+                }
+                if model.draft.provider == .openAI, model.draft.plan {
                     Divider()
                     HStack {
                         Label("Adaptive reasoning", systemImage: "brain").font(Theme.heading)

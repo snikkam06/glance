@@ -142,6 +142,14 @@ public enum ModelProvider: Equatable, Sendable {
     /// Whether LiveBrain opens a Responses WebSocket for this provider.
     public var usesWebSocket: Bool { wireFormat == .responses }
 
+    /// Whether partial speech may be sent for a read-only preview while the user is still talking.
+    public var supportsPreviews: Bool {
+        switch self {
+        case .openAI, .antigravity: return true
+        case .local: return false
+        }
+    }
+
     /// Whether the provider accepts `reasoning.effort`.
     public var supportsReasoning: Bool {
         switch self {
@@ -252,6 +260,8 @@ public struct ProviderConfig: Sendable, Equatable {
     public var wireTier: String {
         speed == .fast && apiKey == PlanAccess.reference ? "priority" : speed.rawValue
     }
+    /// Requests are part of the user's signed-in ChatGPT or Google plan. Live Mode is offered only then, as it sends more of them.
+    public var usesSubscription: Bool { provider == .antigravity || provider == .openAI && apiKey == PlanAccess.reference }
     public let speed: ServiceSpeed
     public let effort: ReasoningEffort
     public let coordinates: CoordinateSpace

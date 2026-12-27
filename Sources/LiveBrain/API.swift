@@ -13,6 +13,13 @@ public struct LiveOptions: Sendable {
     public var tier = "fast"
     public var coordinates: CoordinateSpace = .standard
     var geminiThinking: String?
+    /// Act while speaking is on, so the connection for previews is opened ahead of the first one.
+    public var previews = false
+    /// Whether the next request of a task goes on in the same Gemini conversation. Off, because Antigravity often takes
+    /// seconds to answer there. Each request then carries the text of the task and the screens it has left.
+    var continuesConversation = false
+    /// One process, one buffered reply and one command per request, as Check Model needs it.
+    private(set) var isOneShot = false
     private var customBaseURL: String?
     public var baseURL: String {
         get { customBaseURL ?? provider.baseURLString }
@@ -29,7 +36,15 @@ public struct LiveOptions: Sendable {
     public var fps = 10.0
     public var maxCommandsPerTurn = 6
 
-    public var profile: LiveProfile { LiveProfile.forProvider(provider, coordinates: coordinates) }
+    public var profile: LiveProfile { isOneShot ? .local(coordinates: coordinates) : LiveProfile.forProvider(provider, coordinates: coordinates) }
+
+    func oneShot() -> LiveOptions {
+        var options = self
+        options.isOneShot = true
+        options.maxTurns = options.profile.defaultMaxTurns
+        options.maxCommandsPerTurn = options.profile.maxCommandsPerTurn
+        return options
+    }
 
     public init(model: String? = nil) {
         if let model, !model.isEmpty { self.model = model }
@@ -69,14 +84,20 @@ enum LiveAPI {
     static func body(options: LiveOptions, history: [[String: Any]], words: [String: Any]?, frame: LiveFrame,
                      focus: String = "", detail: FrameDetail? = nil, notes: String? = nil, earlier: [EarlierScreen] = [],
                      unchanged: Bool = false) -> [String: Any] {
-        let size = frame.geometry.pixels
+        let size = frame.geometry.pixels, isScaled = options.profile.coordinates == .thousandths
+        // With 0 to 1000 coordinates the pixel size would only invite the model to mix the two units.
+        let caption = isScaled ? "Current screen:" : "Current screen, \(Int(size.width)) x \(Int(size.height)) pixels:"
         var content: [[String: Any]] = unchanged ? [
             ["type": "input_text", "text": "The exact previous screenshot is still current after the wait." + focus]
         ] : [
-            ["type": "input_text", "text": "Current screen, \(Int(size.width)) x \(Int(size.height)) pixels:" + focus],
+            ["type": "input_text", "text": caption + focus],
             ["type": "input_image", "image_url": frame.dataURL, "detail": "high"]]
         if let detail {
-            let region = detail.region
+            var region = detail.region
+            if isScaled {
+                region = CGRect(x: region.minX / size.width * 1000, y: region.minY / size.height * 1000,
+                                width: region.width / size.width * 1000, height: region.height / size.height * 1000)
+            }
             content += [["type": "input_text", "text": "The part \(Int(region.minX)) \(Int(region.minY)) \(Int(region.width)) \(Int(region.height)) "
                             + "of that screen in full resolution, to read only. Coordinates in commands stay those of the whole screen:"],
                         ["type": "input_image", "image_url": detail.dataURL, "detail": "high"]]
@@ -93,13 +114,7 @@ enum LiveAPI {
         }
         var body: [String: Any] = ["model": options.model, "stream": true, "store": false, "instructions": LivePrompt.instructions,
                                    "input": memory + history + [words, screen].compactMap { $0 }, "reasoning": ["effort": options.effort]]
-        if options.liveMode {
-            switch options.promptVariant {
-            case .original: body["instructions"] = LivePrompt.baselineLive
-            case .recovery: body["instructions"] = LivePrompt.recoveryLive
-            case .current: body["instructions"] = LivePrompt.liveInstructions
-            }
-        }
+        if options.liveMode { body["instructions"] = LivePrompt.live(options.promptVariant) }
         applyTier(options, to: &body)
         return body
     }

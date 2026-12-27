@@ -34,7 +34,7 @@ struct LiveRequest: @unchecked Sendable {
     }
 
     /// Only reuse the identical capture after a standalone wait. A similar thumbnail is insufficient.
-    private var reuseWaitFrame: Bool {
+    var reuseWaitFrame: Bool {
         detail == nil && chain?.waitFrame == LiveSocket.WaitFrame(frame)
     }
 
