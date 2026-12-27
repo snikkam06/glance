@@ -24,9 +24,16 @@ enum SpeedProbe {
             defer { PlanAccess.shared.replace(nil) }
             return await ProviderBenchmark.run(target, options: LiveOptions(config: planConfig()), rounds: rounds, only: scene)
         }
+        if target == .claude {
+            let settings = UserDefaults.standard
+            guard let model = settings.string(forKey: "claudeModel"), !model.isEmpty else { return "Choose a Claude model first." }
+            let config = ProviderConfig(provider: .claude, model: model,
+                                        thinking: settings.string(forKey: "claudeEffort").flatMap { $0.isEmpty ? nil : $0 })
+            return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene)
+        }
         guard let model = UserDefaults.standard.string(forKey: "geminiModel"), !model.isEmpty else { return "Choose a Gemini model first." }
         let config = ProviderConfig(provider: .antigravity, model: model, coordinates: .thousandths,
-                                    geminiThinking: UserDefaults.standard.string(forKey: "geminiThinking").flatMap { $0.isEmpty ? nil : $0 })
+                                    thinking: UserDefaults.standard.string(forKey: "geminiThinking").flatMap { $0.isEmpty ? nil : $0 })
         return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene)
     }
 

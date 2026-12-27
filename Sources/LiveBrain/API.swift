@@ -12,7 +12,7 @@ public struct LiveOptions: Sendable {
     public var effort = "low"
     public var tier = "fast"
     public var coordinates: CoordinateSpace = .standard
-    var geminiThinking: String?
+    var thinking: String?
     /// Act while speaking is on, so the connection for previews is opened ahead of the first one.
     public var previews = false
     /// Whether the next request of a task goes on in the same Gemini conversation. Off, because Antigravity often takes
@@ -56,7 +56,7 @@ public struct LiveOptions: Sendable {
         effort = config.effort.rawValue
         tier = config.wireTier
         coordinates = config.coordinates
-        geminiThinking = config.geminiThinking
+        thinking = config.thinking
         let p = LiveProfile.forProvider(config.provider, coordinates: config.coordinates)
         maxTurns = p.defaultMaxTurns
         maxCommandsPerTurn = p.maxCommandsPerTurn

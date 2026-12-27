@@ -77,7 +77,7 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 <details>
 <summary><strong>Model options, speed and diagnostics</strong></summary>
 
-ChatGPT is the default. You can also choose [Gemini through Antigravity](docs/setup.md#use-gemini-through-antigravity), an explicitly selected separately billed OpenAI API key, or a [local model for typed tasks](docs/setup.md#use-a-local-model).
+ChatGPT is the default. You can also choose [Gemini through Antigravity](docs/setup.md#use-gemini-through-antigravity), [Claude through Claude Code](docs/setup.md#use-claude-through-claude-code), an explicitly selected separately billed OpenAI API key, or a [local model for typed tasks](docs/setup.md#use-a-local-model).
 
 For OpenAI, choose Standard, Fast or Ultrafast under **Connect a Model**. Settings shows the service tier actually returned. Orange means a mismatch or an unreported tier. Availability and usage depend on your model and plan. Changing speed ends the session and requires a new model check.
 

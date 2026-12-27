@@ -101,8 +101,8 @@ public enum LivePrompt {
         units.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
     }
 
-    /// Gemini always thinks before it answers, at the user's level. In 12 synthetic first turns each, this cut the median
-    /// thinking from 200 to 124 tokens and the first command from 1.9 to 1.6 s, with every click still right.
+    /// Gemini and Claude always think before they answer, at the user's level. In 12 synthetic first turns each, this cut
+    /// Gemini's median thinking from 200 to 124 tokens and the first command from 1.9 to 1.6 s, with every click still right.
     private static let pace = """
         Answer fast: the user is waiting for every reply. When the next step is visible, write its command at once, without weighing \
         alternatives or rechecking coordinates. Take more time only when the screen leaves the choice open.
@@ -114,7 +114,7 @@ public enum LivePrompt {
     static func agent(_ options: LiveOptions, preview: Bool) -> String {
         let base = (preview ? "" : pace) + (options.liveMode ? live(options.promptVariant) : instructions)
         // The last line runs once its line break is here. Without one it waits for the end of the turn.
-        return compose(scaled(base), preview: preview, probe: false, avatar: true,
+        return compose(options.coordinates == .thousandths ? scaled(base) : base, preview: preview, probe: false, avatar: true,
                        task: preview ? nil : "End every line with a line break, the last one too.")
     }
 

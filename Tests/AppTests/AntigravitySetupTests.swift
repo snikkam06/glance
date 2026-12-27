@@ -13,7 +13,7 @@ final class AntigravitySetupTests: XCTestCase {
         let config = try draft.config(environment: [:]).get()
         XCTAssertEqual(config.provider, .antigravity)
         XCTAssertEqual(config.model, "g")
-        XCTAssertEqual(config.geminiThinking, "medium")
+        XCTAssertEqual(config.thinking, "medium")
         XCTAssertNil(config.apiKey)
         XCTAssertNil(draft.resolvedKey(environment: [:]))
         XCTAssertTrue(config.provider.supportsVoice)

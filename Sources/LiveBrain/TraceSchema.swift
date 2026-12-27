@@ -67,7 +67,7 @@ enum TraceSchema {
         "state": Set(ActionRecord.State.allCases.map(\.rawValue)),
         "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)).union(["open_site"]),
         "reason": reasons, "outcome": outcomes,
-        "failure": failures, "transport": ["ws", "http", "acp"], "host": ["api.openai.com", "127.0.0.1", "antigravity"],
+        "failure": failures, "transport": ["ws", "http", "acp", "cli"], "host": ["api.openai.com", "127.0.0.1", "antigravity", "anthropic"],
         "phase": ["direct", "planning", "working", "reviewing", "checkpoint", "recovery", "verification"],
         "sent_tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale", "omitted"],
         // The tier the server says it used.

@@ -11,12 +11,15 @@ public enum ProviderBenchmark {
         /// Gemini with every request of a task in one conversation.
         case geminiContinued = "gemini-continued"
         case gemini, chatGPT = "chatgpt"
+        /// Claude through the user's Claude Code CLI.
+        case claude
     }
 
     /// How to reach the models. Replaced in tests.
     struct Connections: Sendable {
         var connect: @Sendable () throws -> any ResponsesChannel = { try ResponsesSocket(apiKey: PlanAccess.reference) }
-        var agent: @Sendable (String) throws -> any AgentChannel = { try AgentProcess(instructions: $0) }
+        /// Nil starts the provider's own CLI.
+        var agent: (@Sendable (String) throws -> any AgentChannel)?
         var reader: LiveReader?
     }
 
@@ -71,6 +74,8 @@ public enum ProviderBenchmark {
         options.liveMode = target != .geminiBefore
         options.maxTurns = 12
         options.continuesConversation = target == .geminiContinued
+        let (provider, model, thinking) = (options.provider, options.model, options.thinking)
+        let agent = connections.agent ?? { try AgentProcess(provider: provider, model: model, thinking: thinking, instructions: $0) }
         var requestAt = 0.0, hasCommand = false, sawMiddle = false, sawResult = false, changedAt: Double?
         let brain = LiveBrain(options: options, key: target == .chatGPT ? PlanAccess.reference : "", frames: screen,
                               desktop: BenchmarkDesktop(screen), sink: screen, log: nil, onEvent: { event in
@@ -91,7 +96,7 @@ public enum ProviderBenchmark {
                 trial.ending = event.kind.rawValue
             default: break
             }
-        }, reader: connections.reader, connect: connections.connect, performance: metrics, agent: connections.agent)
+        }, reader: connections.reader, connect: connections.connect, performance: metrics, agent: agent)
         brain.start()
         if !isCold {
             let limit = nowMs() + 15_000
@@ -160,7 +165,7 @@ public enum ProviderBenchmark {
             if !trial.tiers.isEmpty { line += " speed=" + Set(trial.tiers).sorted().joined(separator: ",") }
             return line
         }
-        lines.append("# median/p95 in ms. target=\(target.rawValue) model=\(options.model) thinking=\(options.geminiThinking ?? options.effort)")
+        lines.append("# median/p95 in ms. target=\(target.rawValue) model=\(options.model) thinking=\(options.thinking ?? options.effort)")
         for (name, group) in [("cold", trials.filter(\.isCold)), ("warm", trials.filter { !$0.isCold })]
             + scenes.map({ scene in ("warm " + scene.rawValue, trials.filter { !$0.isCold && $0.scene == scene }) }) where !group.isEmpty {
             lines.append("\(name): ok=\(group.filter(\.succeeded).count)/\(group.count) wrong=\(group.map(\.wrong).reduce(0, +))"

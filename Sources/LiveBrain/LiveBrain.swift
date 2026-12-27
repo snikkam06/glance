@@ -101,7 +101,7 @@ public struct Sent: Sendable {
     /// What the open task was asked and has done.
     private var ledger = Ledger()
     private let advice = StrategyAdvice()
-    private var usesSubscription: Bool { options.provider == .antigravity || options.provider == .openAI && key == PlanAccess.reference }
+    private var usesSubscription: Bool { options.provider.usesAgentCLI || options.provider == .openAI && key == PlanAccess.reference }
     private var adaptive: Bool { options.adaptiveReasoning && options.provider == .openAI }
     /// Commands sent since the newest picture the model has seen, with what already shows that they worked.
     private var unseen: [(id: Int, evidence: Executor.Evidence)] = []
@@ -159,8 +159,18 @@ public struct Sent: Sendable {
             func link(preview: Bool) -> AntigravityLink? {
                 let instructions = LivePrompt.agent(options, preview: preview)
                 return agent.map { agent in
-                    AntigravityLink(model: options.model, thinking: options.geminiThinking, continues: options.continuesConversation,
+                    AntigravityLink(model: options.model, thinking: options.thinking, continues: options.continuesConversation,
                                     log: preview ? nil : log) { try agent(instructions) }
+                }
+            }
+            socket = options.isOneShot ? nil : link(preview: false)
+            previewSocket = options.isOneShot ? nil : link(preview: true)
+        case .claudeCode:
+            func link(preview: Bool) -> ClaudeLink? {
+                let instructions = LivePrompt.agent(options, preview: preview)
+                return agent.map { agent in
+                    // Each preview stands alone, and one process waiting for the next is enough.
+                    ClaudeLink(continues: !preview, keepsSpare: true, log: preview ? nil : log) { try agent(instructions) }
                 }
             }
             socket = options.isOneShot ? nil : link(preview: false)
@@ -174,7 +184,9 @@ public struct Sent: Sendable {
             case .responses:
                 try await LiveAPI.read(request, log: log, session: defaultSession, onFirst: first, onLine: line)
             case .acp:
-                try await Antigravity.read(request, model: options.model, thinking: options.geminiThinking, first: first, line: line)
+                try await Antigravity.read(request, model: options.model, thinking: options.thinking, first: first, line: line)
+            case .claudeCode:
+                try await ClaudeCode.read(request, model: options.model, effort: options.thinking, first: first, line: line)
             case .chatCompletions:
                 try await LiveAPI.readChat(request, localAddress: provider.destinationAddress, log: log,
                                            session: defaultSession, onFirst: first, onLine: line)
@@ -212,7 +224,7 @@ public struct Sent: Sendable {
         performance?.attach(socket)
         socket?.open()
         // Starting a process takes a second or two, too long to begin with the first words.
-        if options.previews, options.provider.wireFormat == .acp { previewSocket?.open() }
+        if options.previews, options.provider.usesAgentCLI { previewSocket?.open() }
         loop = Task { [weak self] in await self?.runLoop() }
     }
 
@@ -581,7 +593,8 @@ public struct Sent: Sendable {
         try config.validate()
         try Task.checkCancellation()
         var options = LiveOptions(config: config).oneShot()
-        options.coordinates = .thousandths
+        // A local model may use either unit and is asked for one. Claude is only ever used with pixels.
+        options.coordinates = config.provider == .claude ? .pixels : .thousandths
         let profile = options.profile
         let jpeg = try ImageEncoder.jpeg(marker.frame())
         let size = CGSize(width: marker.width, height: marker.height)
@@ -599,7 +612,10 @@ public struct Sent: Sendable {
         let collector = LineCollector()
         let readTask = Task {
             if config.provider == .antigravity {
-                return try await Antigravity.read(request, model: config.model, thinking: config.geminiThinking, first: {}, line: { collector.add($0) })
+                return try await Antigravity.read(request, model: config.model, thinking: config.thinking, first: {}, line: { collector.add($0) })
+            }
+            if config.provider == .claude {
+                return try await ClaudeCode.read(request, model: config.model, effort: config.thinking, first: {}, line: { collector.add($0) })
             }
             try await LiveAPI.readChat(request, localAddress: config.provider.destinationAddress, log: nil,
                                        session: session ?? LiveAPI.session(for: config.provider),
@@ -654,6 +670,7 @@ public struct Sent: Sendable {
             guard config.provider != .antigravity else { throw ProviderError.visionCheckFailed("Gemini must use 0–1000 coordinates") }
             return .pixels
         case (false, true):
+            guard config.provider != .claude else { throw ProviderError.visionCheckFailed("Claude must use pixel coordinates") }
             return .thousandths
         case (false, false):
             throw ProviderError.visionCheckFailed("the click missed the marker")
@@ -1209,7 +1226,7 @@ public struct Sent: Sendable {
         let bufferUntilStreamEnds = profile.bufferUntilStreamEnds
         streaming = true
         let turn = turnCount, run = self.run, started = nowMs()
-        performance?.request(effort: options.geminiThinking ?? options.effort, stage: ledger.work.stage, verifying: verifying && ledger.work.brief != nil)
+        performance?.request(effort: options.thinking ?? options.effort, stage: ledger.work.stage, verifying: verifying && ledger.work.brief != nil)
         performance?.pictured(frame)
         if let capture = frame.captureMs, let encode = frame.encodeMs { log?.write("screen_ready", ["capture_ms": capture, "picture_ms": encode]) }
         let received = recorder?.isRecording(taskCount) == true ? ReceivedReply() : nil

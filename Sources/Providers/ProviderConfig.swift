@@ -69,10 +69,12 @@ public enum WireFormat: String, Equatable, Sendable {
     case chatCompletions
     /// Agent Client Protocol over the Antigravity CLI's standard streams.
     case acp
+    /// The Claude Code CLI's streaming JSON over its standard streams.
+    case claudeCode
 
     public var pathSuffix: String {
         switch self {
-        case .acp: return ""
+        case .acp, .claudeCode: return ""
         case .responses: return "/responses"
         case .chatCompletions: return "/chat/completions"
         }
@@ -89,6 +91,8 @@ public enum ModelProvider: Equatable, Sendable {
 
     case openAI
     case antigravity
+    /// The user's own Claude Code CLI, signed in with their Claude plan.
+    case claude
     /// A local OpenAI-compatible Chat Completions server fixed to `http://127.0.0.1:<port>/v1/chat/completions`.
     case local(port: Int = ModelProvider.defaultLocalPort)
 
@@ -97,6 +101,7 @@ public enum ModelProvider: Equatable, Sendable {
         switch self {
         case .openAI: return "openai"
         case .antigravity: return "antigravity"
+        case .claude: return "claude"
         case .local: return "local"
         }
     }
@@ -105,15 +110,16 @@ public enum ModelProvider: Equatable, Sendable {
     public var baseURLString: String {
         switch self {
         case .antigravity: return "acp://antigravity"
+        case .claude: return "claude-code://anthropic"
         case .openAI: return Self.openAIBaseURL
         case .local(let port): return "http://\(Self.localHost):\(port)/v1"
         }
     }
 
-    /// Request destination (ACP uses an in-memory URL) for this provider's wire format, or `nil` when invalid.
+    /// Request destination (an agent CLI uses an in-memory URL) for this provider's wire format, or `nil` when invalid.
     public var endpoint: URL? {
         switch self {
-        case .antigravity: return URL(string: baseURLString)
+        case .antigravity, .claude: return URL(string: baseURLString)
         case .openAI:
             return URL(string: Self.openAIBaseURL + wireFormat.pathSuffix)
         case .local(let port):
@@ -126,7 +132,7 @@ public enum ModelProvider: Equatable, Sendable {
     public var requiresKey: Bool {
         switch self {
         case .openAI: return true
-        case .local, .antigravity: return false
+        case .local, .antigravity, .claude: return false
         }
     }
 
@@ -135,6 +141,7 @@ public enum ModelProvider: Equatable, Sendable {
         switch self {
         case .openAI: return .responses
         case .antigravity: return .acp
+        case .claude: return .claudeCode
         case .local: return .chatCompletions
         }
     }
@@ -142,10 +149,13 @@ public enum ModelProvider: Equatable, Sendable {
     /// Whether LiveBrain opens a Responses WebSocket for this provider.
     public var usesWebSocket: Bool { wireFormat == .responses }
 
+    /// Whether requests go through a CLI the user has installed and signed in to with their own plan.
+    public var usesAgentCLI: Bool { self == .antigravity || self == .claude }
+
     /// Whether partial speech may be sent for a read-only preview while the user is still talking.
     public var supportsPreviews: Bool {
         switch self {
-        case .openAI, .antigravity: return true
+        case .openAI, .antigravity, .claude: return true
         case .local: return false
         }
     }
@@ -154,7 +164,7 @@ public enum ModelProvider: Equatable, Sendable {
     public var supportsReasoning: Bool {
         switch self {
         case .openAI: return true
-        case .local, .antigravity: return false
+        case .local, .antigravity, .claude: return false
         }
     }
 
@@ -162,7 +172,7 @@ public enum ModelProvider: Equatable, Sendable {
     public var supportsServiceTier: Bool {
         switch self {
         case .openAI: return true
-        case .local, .antigravity: return false
+        case .local, .antigravity, .claude: return false
         }
     }
 
@@ -170,14 +180,14 @@ public enum ModelProvider: Equatable, Sendable {
     public var supportsWarmUp: Bool {
         switch self {
         case .openAI: return true
-        case .local, .antigravity: return false
+        case .local, .antigravity, .claude: return false
         }
     }
 
     /// Whether voice transcription is available when this provider is selected.
     public var supportsVoice: Bool {
         switch self {
-        case .openAI, .antigravity: return true
+        case .openAI, .antigravity, .claude: return true
         case .local: return false
         }
     }
@@ -185,7 +195,7 @@ public enum ModelProvider: Equatable, Sendable {
     /// Whether this provider is fixed to loopback on this Mac.
     public var isLocal: Bool {
         switch self {
-        case .openAI, .antigravity: return false
+        case .openAI, .antigravity, .claude: return false
         case .local: return true
         }
     }
@@ -194,7 +204,7 @@ public enum ModelProvider: Equatable, Sendable {
     public var requestTimeout: TimeInterval {
         switch self {
         case .openAI: return 60
-        case .antigravity: return 120
+        case .antigravity, .claude: return 120
         case .local: return 300
         }
     }
@@ -203,6 +213,7 @@ public enum ModelProvider: Equatable, Sendable {
     public var destinationHost: String {
         switch self {
         case .antigravity: return "Google Antigravity"
+        case .claude: return "Anthropic"
         case .openAI: return "api.openai.com"
         case .local: return Self.localHost
         }
@@ -212,6 +223,7 @@ public enum ModelProvider: Equatable, Sendable {
     public var destinationAddress: String {
         switch self {
         case .antigravity: return "Google Antigravity"
+        case .claude: return "Anthropic"
         case .openAI: return "api.openai.com"
         case .local(let port): return "\(Self.localHost):\(port)"
         }
@@ -220,7 +232,7 @@ public enum ModelProvider: Equatable, Sendable {
     /// Checks provider-specific constraints without touching the network.
     public func validate() throws {
         switch self {
-        case .openAI, .antigravity:
+        case .openAI, .antigravity, .claude:
             return
         case .local(let port):
             guard Self.validPortRange.contains(port) else {
@@ -260,26 +272,27 @@ public struct ProviderConfig: Sendable, Equatable {
     public var wireTier: String {
         speed == .fast && apiKey == PlanAccess.reference ? "priority" : speed.rawValue
     }
-    /// Requests are part of the user's signed-in ChatGPT or Google plan. Live Mode is offered only then, as it sends more of them.
-    public var usesSubscription: Bool { provider == .antigravity || provider == .openAI && apiKey == PlanAccess.reference }
+    /// Requests are part of the user's signed-in ChatGPT, Google or Claude plan. Live Mode is offered only then, as it sends more of them.
+    public var usesSubscription: Bool { provider.usesAgentCLI || provider == .openAI && apiKey == PlanAccess.reference }
     public let speed: ServiceSpeed
     public let effort: ReasoningEffort
     public let coordinates: CoordinateSpace
-    public let geminiThinking: String?
+    /// The thinking level or effort an agent CLI runs with, in its own words.
+    public let thinking: String?
 
     public init(provider: ModelProvider = .openAI, model: String, apiKey: String? = nil,
                 effort: ReasoningEffort = .standard, speed: ServiceSpeed = .fast, coordinates: CoordinateSpace = .standard,
-                geminiThinking: String? = nil) {
+                thinking: String? = nil) {
         self.provider = provider
         self.model = model
         self.apiKey = provider.requiresKey ? apiKey : nil
         self.speed = speed
         self.effort = effort
         self.coordinates = coordinates
-        self.geminiThinking = geminiThinking
+        self.thinking = thinking
     }
 
-    /// Request destination (ACP uses an in-memory URL) derived from the configured provider.
+    /// Request destination (an agent CLI uses an in-memory URL) derived from the configured provider.
     public var endpoint: URL? { provider.endpoint }
 
     /// Whether the model accepts the effort, so a task is never sent one its model page leaves out.

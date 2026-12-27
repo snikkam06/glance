@@ -83,7 +83,7 @@ import SkySteerCore
     }
 
     private func compare(_ target: ProviderBenchmark.Target) async {
-        var options = LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini-helium", coordinates: .thousandths, geminiThinking: "low"))
+        var options = LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini-helium", coordinates: .thousandths, thinking: "low"))
         options.settle = 60
         let agent = FakeAgent()
         agent.reply = { prompt, agent in

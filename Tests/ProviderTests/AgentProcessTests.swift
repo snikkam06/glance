@@ -59,6 +59,29 @@ final class AgentProcessTests: XCTestCase {
         XCTAssertTrue(gone)
     }
 
+    func testClaudeRunsWithoutToolsSettingsHistoryOrKeys() async throws {
+        let keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"]
+        keys.forEach { setenv($0, "not-a-key", 1) }
+        defer { keys.forEach { unsetenv($0) } }
+        let path = folder.appendingPathComponent("claude").path
+        try "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done; echo; env | tr '\\n' ' '; echo; ls -A | wc -l; read -r x\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        let agent = try AgentProcess(.claude(model: "sonnet", effort: "low", instructions: "Only look."), executable: path)
+        try await agent.opened()
+        let arguments = try await agent.receive(), environment = try await agent.receive(), files = try await agent.receive()
+        for part in ["[-p]", "[--tools][]", "[--strict-mcp-config]", "[--setting-sources][]", "[--disable-slash-commands]", "[--no-session-persistence]",
+                     "[--model][sonnet]", "[--effort][low]", "[--system-prompt][Only look.]"] {
+            XCTAssertTrue(arguments.contains(part), "\(part) in \(arguments)")
+        }
+        XCTAssertFalse(environment.contains("not-a-key"), environment)
+        XCTAssertTrue(environment.contains("USER=\(NSUserName())"), "the CLI cannot find its sign-in without it")
+        XCTAssertEqual(files.trimmingCharacters(in: .whitespaces), "0")
+        agent.close()
+        let gone = await ended(agent)
+        XCTAssertTrue(gone)
+    }
+
     func testAProcessThatIgnoresTheEndOfItsInputIsKilled() async throws {
         let agent = try agent("trap '' TERM HUP; echo up; while :; do sleep 0.05; done")
         try await agent.opened()

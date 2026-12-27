@@ -1,10 +1,12 @@
 import Foundation
+import LiveBrain
 import Providers
 
 /// The model provider chosen in Connect a Model.
 enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
     case openAI = "openai"
     case antigravity
+    case claude
     case local = "local"
 
     var id: String { rawValue }
@@ -13,7 +15,21 @@ enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .openAI: return "OpenAI"
         case .antigravity: return "Gemini"
+        case .claude: return "Claude"
         case .local: return "Local model"
+        }
+    }
+
+    /// Requests go through a CLI the user has signed in to with their own plan.
+    var usesAgentCLI: Bool { self == .antigravity || self == .claude }
+
+    /// Who receives screens and text, for short notices.
+    var company: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .antigravity: return "Google"
+        case .claude: return "Anthropic"
+        case .local: return "your local server"
         }
     }
 }
@@ -38,6 +54,9 @@ struct ProviderDraft: Equatable {
     var localModel = ""
     var geminiModel = ""
     var geminiThinking: String?
+    /// A name Claude Code knows, such as `sonnet`, and an effort that model takes.
+    var claudeModel = ""
+    var claudeEffort: String?
 
     /// What the effort picker offers for the OpenAI model.
     var efforts: [ReasoningEffort] { OpenAIModel.efforts(for: model) }
@@ -53,16 +72,16 @@ struct ProviderDraft: Equatable {
     /// Whether voice transcription is available for the chosen provider.
     var supportsVoice: Bool {
         switch provider {
-        case .openAI, .antigravity: return true
+        case .openAI, .antigravity, .claude: return true
         case .local: return false
         }
     }
 
     /// The provider's name in short notices.
-    var service: String { provider == .antigravity ? "Gemini" : plan ? "ChatGPT" : "OpenAI" }
+    var service: String { provider.usesAgentCLI ? provider.title : plan ? "ChatGPT" : "OpenAI" }
 
     /// Live Mode sends more requests, so it is offered only as part of a plan.
-    var offersLiveMode: Bool { provider == .antigravity || provider == .openAI && plan }
+    var offersLiveMode: Bool { provider.usesAgentCLI || provider == .openAI && plan }
 
     /// Destination host/address shown in the footer disclosure.
     var destinationAddress: String {
@@ -70,6 +89,7 @@ struct ProviderDraft: Equatable {
         case .openAI:
             return Self.host
         case .antigravity: return ModelProvider.antigravity.destinationAddress
+        case .claude: return ModelProvider.claude.destinationAddress
         case .local:
             let port = parsedLocalPort ?? ModelProvider.defaultLocalPort
             return "\(ModelProvider.localHost):\(port)"
@@ -98,7 +118,10 @@ struct ProviderDraft: Equatable {
         case .antigravity:
             guard !geminiModel.isEmpty else { return .failure(.invalidConfig("Choose a Gemini model first.")) }
             return .success(ProviderConfig(provider: .antigravity, model: geminiModel, coordinates: .thousandths,
-                                           geminiThinking: geminiThinking))
+                                           thinking: geminiThinking))
+        case .claude:
+            guard !claudeModel.isEmpty else { return .failure(.invalidConfig("Choose a Claude model first.")) }
+            return .success(ProviderConfig(provider: .claude, model: claudeModel, thinking: claudeEffort))
         case .local:
             guard let port = parsedLocalPort else { return .failure(.invalidLocalPort) }
             let name = localModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,6 +141,15 @@ struct ProviderDraft: Equatable {
 }
 
 extension ProviderDraft {
+    /// Takes the wanted model and effort if the account has them. Otherwise it starts with Sonnet and the lowest effort,
+    /// as the user waits for every reply.
+    mutating func chooseClaude(_ id: String, effort: String, from catalog: ClaudeCatalog) {
+        guard let model = catalog.models.first(where: { $0.id == id }) ?? catalog.models.first(where: { $0.id == "sonnet" })
+                ?? catalog.models.first else { return }
+        claudeModel = model.id
+        claudeEffort = model.efforts.contains(effort) ? effort : model.efforts.first
+    }
+
     /// Settings kept from an earlier launch. Nothing kept, or nothing the OpenAI model takes, starts as a new setup.
     init(provider: String? = nil, model: String?, effort: String?,
          localPort: String? = nil, localModel: String? = nil) {

@@ -172,6 +172,7 @@ struct ConnectView: View {
                     switch model.draft.provider {
                     case .openAI: openAIFields
                     case .local: localFields
+                    case .claude: ClaudeFields(model: model, check: checkButton)
                     case .antigravity:
                         geminiFields
                         if case .failed(let problem) = model.vision {
@@ -368,6 +369,8 @@ struct ConnectView: View {
             let name = gemini?.models.first { $0.id == model.draft.geminiModel }?.name ?? model.draft.geminiModel
             let level = gemini?.levels.first { $0.id == model.draft.geminiThinking }?.name ?? model.draft.geminiThinking
             return [name, level].compactMap { $0 }.joined(separator: " · ")
+        case .claude:
+            return [model.draft.claudeModel.capitalized, model.draft.claudeEffort?.capitalized].compactMap { $0 }.joined(separator: " · ")
         case .local:
             let name = model.draft.localModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Local · \(name.isEmpty ? model.draft.destinationAddress : name)"
@@ -398,7 +401,7 @@ struct ConnectView: View {
             .disabled(model.vision == .checking)
             .accessibilityHint(model.draft.provider == .openAI
                                ? "Sends a synthetic test image to OpenAI, never your screen."
-                               : model.draft.provider == .antigravity ? "Sends a synthetic test image to Google."
+                               : model.draft.provider.usesAgentCLI ? "Sends a synthetic test image to \(model.draft.provider.company), never your screen."
                                : "Sends a synthetic test image to http://\(model.draft.destinationAddress), never your screen.")
     }
 
@@ -448,6 +451,8 @@ struct ConnectView: View {
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go to \(ProviderDraft.host), billed to your key."
         case .antigravity:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Google and may be saved in Antigravity history."
+        case .claude:
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Anthropic through Claude Code, using your Claude plan."
         case .local:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go directly to http://\(model.draft.destinationAddress) on this Mac."
         }
@@ -563,7 +568,7 @@ struct PreferencesCard: View {
                     Text("Shares partial text and screens").font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
-                .help("Start navigation early. \(model.draft.provider == .antigravity ? "Google" : "OpenAI") can receive partial text and screen images. Audio stays on this Mac.")
+                .help("Start navigation early. \(model.draft.provider.company) can receive partial text and screen images. Audio stays on this Mac.")
                 if model.draft.offersLiveMode {
                     Divider()
                     HStack {

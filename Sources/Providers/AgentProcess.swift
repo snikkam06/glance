@@ -5,16 +5,51 @@ public protocol AgentChannel: ResponsesChannel {
     var folder: String { get }
 }
 
-/// The Antigravity CLI's documented ACP server, kept running and spoken to over its standard streams. One JSON object
-/// per line each way. It signs in with the CLI's own cached Google account: no key is read, passed on or stored here.
+/// How to start an agent CLI the user has installed: without tools, and with only Glance's instructions as system prompt.
+public struct AgentProgram: Sendable {
+    let locate: @Sendable () throws -> String
+    let arguments: [String]
+    var environment: [String: String] = [:]
+    /// Written to the private folder before the start, by relative path.
+    var files: [String: String] = [:]
+
+    static func find(_ name: String, orElse help: String) throws -> String {
+        let files = FileManager.default
+        let folders = [files.homeDirectoryForCurrentUser.path + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        guard let path = folders.map({ $0 + "/" + name }).first(where: files.isExecutableFile(atPath:)) else {
+            throw ProviderError.invalidConfig(help)
+        }
+        return path
+    }
+
+    /// The Antigravity CLI's documented ACP server.
+    static func antigravity(instructions: String) -> AgentProgram {
+        AgentProgram(locate: AgentProcess.locate,
+                     arguments: ["acp", "--agent", AgentProcess.agentName, "--sandbox", "--disable-telemetry", "--log-file", "/dev/null"],
+                     files: [".agents/agents/\(AgentProcess.agentName).md": AgentProcess.definition(instructions)])
+    }
+
+    /// The Claude Code CLI in its documented streaming mode. It loads none of the user's settings, hooks, plugins, memory
+    /// or MCP servers, and saves no conversation. A model or effort left out is only for reading what there is.
+    public static func claude(model: String? = nil, effort: String? = nil, instructions: String) -> AgentProgram {
+        AgentProgram(locate: { try find("claude", orElse: "Install Claude Code and sign in with claude auth login.") },
+                     arguments: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                                 "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]
+                        + (model.map { ["--model", $0] } ?? []) + (effort.map { ["--effort", $0] } ?? []) + ["--system-prompt", instructions],
+                     // It finds its sign-in in the Keychain by the user's name.
+                     environment: ["USER": NSUserName(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"])
+    }
+}
+
+/// An agent CLI, kept running and spoken to over its standard streams. One JSON object per line each way. It signs in
+/// by itself with the account the user gave it: no key or token is read, passed on or stored here.
 ///
-/// The agent it runs has no tools and only `instructions` as its system prompt. Its folder is private, holds nothing
-/// but that agent, and goes away with the process.
+/// Its folder is private, holds nothing but what the program needs, and goes away with the process.
 public final class AgentProcess: AgentChannel, @unchecked Sendable {
     public static let agentName = "glance"
     private static let maxLine = 4 << 20
 
-    private let executable: String, root: URL, instructions: String
+    private let executable: String, root: URL, program: AgentProgram
     private let process = Process(), input = Pipe(), output = Pipe()
     private let writing = DispatchQueue(label: "glance.agent.write", qos: .userInteractive)
     private let reading = DispatchQueue(label: "glance.agent.read", qos: .userInteractive)
@@ -24,25 +59,30 @@ public final class AgentProcess: AgentChannel, @unchecked Sendable {
     private var closed = false
 
     public static func locate() throws -> String {
-        let files = FileManager.default
-        let paths = [files.homeDirectoryForCurrentUser.path + "/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
-        guard let path = paths.first(where: files.isExecutableFile(atPath:)) else {
-            throw ProviderError.invalidConfig("Install Antigravity CLI and run agy acp --login with Google.")
-        }
-        return path
+        try AgentProgram.find("agy", orElse: "Install Antigravity CLI and run agy acp --login with Google.")
     }
 
     /// `executable` is another program only in tests.
-    public init(instructions: String, executable: String? = nil) throws {
-        self.executable = try executable ?? Self.locate()
-        self.instructions = instructions
+    public init(_ program: AgentProgram, executable: String? = nil) throws {
+        self.executable = try executable ?? program.locate()
+        self.program = program
         root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("glance-agent-" + UUID().uuidString)
         (lines, inbox) = AsyncThrowingStream<String, Error>.makeStream()
     }
 
+    public convenience init(instructions: String, executable: String? = nil) throws {
+        try self.init(.antigravity(instructions: instructions), executable: executable)
+    }
+
+    /// The process a provider's requests go through.
+    public convenience init(provider: ModelProvider, model: String, thinking: String?, instructions: String) throws {
+        try self.init(provider == .claude ? .claude(model: model, effort: thinking, instructions: instructions)
+                      : .antigravity(instructions: instructions))
+    }
+
     deinit { close() }
 
-    /// Where sessions run. Empty but for the agent.
+    /// Where sessions run. Empty but for the program's own files.
     public var folder: String { root.path }
 
     static func definition(_ instructions: String) -> String {
@@ -68,14 +108,18 @@ public final class AgentProcess: AgentChannel, @unchecked Sendable {
     private func launch() throws {
         try lock.withLock {
             guard !closed else { throw CancellationError() }
-            let files = FileManager.default, agents = root.appendingPathComponent(".agents/agents")
-            try files.createDirectory(at: agents, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try Self.definition(instructions).write(to: agents.appendingPathComponent(Self.agentName + ".md"), atomically: true, encoding: .utf8)
+            let files = FileManager.default
+            try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            for (path, text) in program.files {
+                let file = root.appendingPathComponent(path)
+                try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try text.write(to: file, atomically: true, encoding: .utf8)
+            }
             process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = ["acp", "--agent", Self.agentName, "--sandbox", "--disable-telemetry", "--log-file", "/dev/null"]
+            process.arguments = program.arguments
             // Nothing of Glance's own environment, so no API key can turn this into billed access.
             process.environment = ["HOME": files.homeDirectoryForCurrentUser.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-                                   "TMPDIR": files.temporaryDirectory.path, "LANG": "en_US.UTF-8"]
+                                   "TMPDIR": files.temporaryDirectory.path, "LANG": "en_US.UTF-8"].merging(program.environment) { $1 }
             process.currentDirectoryURL = root
             process.standardInput = input
             process.standardOutput = output
