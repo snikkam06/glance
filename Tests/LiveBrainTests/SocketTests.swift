@@ -1178,7 +1178,9 @@ final class FakeServer: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var list: [Request] = [], count = 0, live: [ObjectIdentifier: Channel] = [:], gone: Set<ObjectIdentifier> = [], onMain = false
+    private var list: [Request] = [], count = 0, live: [ObjectIdentifier: Channel] = [:], onMain = false
+    /// Kept alive, as a new channel at the address of a freed one would pass for closed.
+    private var gone: [ObjectIdentifier: Channel] = [:]
     var reply: Reply = { _, _ in }
     var refuses = false, hangs = false, uploadMs: UInt64 = 0
     var requests: [Request] { lock.withLock { list } }
@@ -1189,12 +1191,12 @@ final class FakeServer: @unchecked Sendable {
     func connect() throws -> any ResponsesChannel { Channel(server: self) }
     func drop() { lock.withLock { Array(live.values) }.forEach { $0.close() } }
 
-    fileprivate func isClosed(_ channel: Channel) -> Bool { lock.withLock { gone.contains(ObjectIdentifier(channel)) } }
+    fileprivate func isClosed(_ channel: Channel) -> Bool { lock.withLock { gone[ObjectIdentifier(channel)] != nil } }
     fileprivate func didOpen(_ channel: Channel) { lock.withLock { count += 1; live[ObjectIdentifier(channel)] = channel } }
     fileprivate func didClose(_ channel: Channel) {
         lock.withLock {
             live[ObjectIdentifier(channel)] = nil
-            _ = gone.insert(ObjectIdentifier(channel))
+            gone[ObjectIdentifier(channel)] = channel
         }
     }
     fileprivate func receive(_ text: String, on channel: Channel) {
