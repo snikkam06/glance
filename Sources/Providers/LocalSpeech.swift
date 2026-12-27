@@ -7,17 +7,23 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
     private let events = AsyncStream<String>.makeStream()
     private let engine: Engine
 
-    init() throws {
+    /// `localHints` are names that may be said now, such as those on screen. They are asked for with each utterance and go
+    /// to the recognizer on this Mac only.
+    init(engine: LocalSpeechEngine = .chosen, localHints: @escaping @Sendable () -> [String] = { [] }) throws {
+        let locales = [Locale.current, Locale(identifier: "en-US")]
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-            let recognizer = [Locale.current, Locale(identifier: "en-US")].compactMap({ SFSpeechRecognizer(locale: $0) }
+            let recognizer = locales.compactMap({ SFSpeechRecognizer(locale: $0) }
             )
             .first(where: { $0.supportsOnDeviceRecognition })
         else {
             throw ProviderError.invalidConfig(
                 "Enable Speech Recognition and install an on-device dictation language in System Settings.")
         }
-        engine = Engine(recognizer, events.continuation)
+        self.engine = Engine(recognizer, engine, locales, localHints, events.continuation)
     }
+
+    /// The recognizer in use, which is the classic one when the chosen one cannot run.
+    var current: LocalSpeechEngine { get async { await engine.modern == nil ? .classic : engine.wanted } }
 
     func send(_ text: String) async throws { try await engine.process(text) }
     func append(_ pcm: Data, id: String?) async throws { try await engine.append(pcm, id: id) }
@@ -29,6 +35,14 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
     func close() {
         events.continuation.finish()
         Task { [engine] in await engine.stop() }
+    }
+
+    static let maxHints = 100
+
+    /// Names from the session first, then those of the moment, once each.
+    static func merge(_ session: [String], _ local: [String]) -> [String] {
+        var seen: Set<String> = []
+        return Array((session + local).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.prefix(maxHints))
     }
 
     static func request(hints: [String]) -> SFSpeechAudioBufferRecognitionRequest {
@@ -66,15 +80,21 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
         var handsFree = false, closed = false
         var hints: [String] = []
         var active: String?
-        var tasks: [String: SFSpeechRecognitionTask] = [:]
-        var request: SFSpeechAudioBufferRecognitionRequest?
+        var tasks: [String: any SpeechRecognition] = [:]
+        let wanted: LocalSpeechEngine
+        let locales: [Locale]
+        let localHints: @Sendable () -> [String]
+        /// A `ModernSpeech`, whose type older systems do not have.
+        var modern: (any Sendable)?
+        var isPrepared = false
         var started = false
         var pause = HandsFreePause()
         var earlyFinal = false
         var lastPartial = ""
 
-        init(_ recognizer: SFSpeechRecognizer, _ output: AsyncStream<String>.Continuation) {
-            self.recognizer = recognizer
+        init(_ recognizer: SFSpeechRecognizer, _ wanted: LocalSpeechEngine, _ locales: [Locale],
+             _ localHints: @escaping @Sendable () -> [String], _ output: AsyncStream<String>.Continuation) {
+            (self.recognizer, self.wanted, self.locales, self.localHints) = (recognizer, wanted, locales, localHints)
             self.output = output
         }
 
@@ -82,7 +102,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             output.yield(TranscriptionProtocol.json(["type": type, "item_id": id, "transcript": text]))
         }
 
-        func process(_ command: String) throws {
+        func process(_ command: String) async throws {
             guard !closed, let event = try JSONSerialization.jsonObject(with: Data(command.utf8)) as? [String: Any]
             else { throw ProviderError.streamEnded }
             switch event["type"] as? String {
@@ -92,6 +112,12 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
                 let input = audio?["input"] as? [String: Any]
                 handsFree = input?["turn_detection"] is [String: Any]
                 hints = (input?["transcription"] as? [String: Any])?["keywords"] as? [String] ?? []
+                // No sound is sent before this answer, so every utterance has the same recognizer.
+                if !isPrepared {
+                    isPrepared = true
+                    if #available(macOS 26.0, *) { modern = await ModernSpeech.prepare(wanted, locales: locales) }
+                    guard !closed else { return }
+                }
                 emit("session.updated")
             case "input_audio_buffer.commit": commit()
             case "input_audio_buffer.clear":
@@ -109,7 +135,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             buffer.frameLength = buffer.frameCapacity
             data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
             if active == nil { begin(id ?? UUID().uuidString) }
-            request?.append(buffer)
+            active.flatMap { tasks[$0] }?.append(buffer)
             if handsFree, pause.shouldCommit(UnsafeBufferPointer(start: samples, count: data.count / 2), started: started) {
                 commit()
             }
@@ -117,14 +143,28 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
 
         func begin(_ id: String) {
             active = id
-            let input = LocalSpeech.request(hints: hints)
-            request = input
-            tasks[id] = recognizer.recognitionTask(with: input) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString ?? ""
-                let final = result?.isFinal == true
-                let failure = (error as NSError?)?.code
-                Task { await self?.result(id, text, final, failure) }
+            let names = LocalSpeech.merge(hints, localHints())
+            if #available(macOS 26.0, *), let modern = modern as? ModernSpeech {
+                tasks[id] = ModernRecognition(modern, hints: names) { [weak self] text, final, failure in
+                    if failure != nil, await self?.giveUpModern(id) == true { return }
+                    await self?.result(id, text, final, failure)
+                }
+            } else {
+                tasks[id] = ClassicRecognition(recognizer, hints: names) { [weak self] text, final, failure in
+                    await self?.result(id, text, final, failure)
+                }
             }
+        }
+
+        /// The next utterance does not depend on what failed. True when no words were lost: hands-free then goes on
+        /// listening. Otherwise the user hears of it.
+        func giveUpModern(_ id: String) -> Bool {
+            guard tasks[id] != nil else { return true }
+            modern = nil
+            guard active == id, handsFree, !started else { return false }
+            tasks[id] = nil
+            reset()
+            return true
         }
 
         func result(_ id: String, _ text: String, _ final: Bool, _ failure: Int?) {
@@ -162,7 +202,7 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
             guard let id = active else { return }
             if handsFree { emit("input_audio_buffer.speech_stopped", id) }
             emit("input_audio_buffer.committed", id)
-            request?.endAudio()
+            tasks[id]?.endAudio()
             if earlyFinal { finish(id, "", failed: true) }
             reset()
         }
@@ -173,7 +213,6 @@ final class LocalSpeech: TranscriptionSocket, @unchecked Sendable {
         }
 
         func reset() {
-            request = nil
             active = nil
             started = false
             pause = HandsFreePause()

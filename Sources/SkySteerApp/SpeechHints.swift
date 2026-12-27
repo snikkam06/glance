@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import LiveBrain
 import Providers
 
 /// What this Mac says about the user's speech: the languages they use and the names of the apps that are open. It goes
@@ -13,10 +14,12 @@ enum SpeechHints {
 
     /// The languages are read now, as macOS answers about keyboards only on the main thread; the apps with each hold and when
     /// hands-free is turned on.
-    @MainActor static func options() -> VoiceOptions {
+    /// `application` is the app of independent control, whose names count instead of those of the app in front.
+    @MainActor static func options(application: Int32? = nil) -> VoiceOptions {
         var options = VoiceOptions()
         options.languages = languages(preferred: Locale.preferredLanguages, keyboards: keyboardLanguages())
         options.keywords = { keywords(openApps()) }
+        options.localHints = { spoken(controlNames(application)) + installedApps }
         return options
     }
 
@@ -38,6 +41,32 @@ enum SpeechHints {
             room -= name.count
             return true
         }
+    }
+
+    /// Names short enough to be said as one. A headline or a whole message in a link is none.
+    static func spoken(_ names: [String]) -> [String] {
+        unique(names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { name in
+            name.count >= 3 && name.count <= maxKeywordLength && !name.contains(where: \.isNewline)
+                && name.contains(where: \.isLetter) && name.split(separator: " ").count <= 4
+        }, atMost: maxKeywords)
+    }
+
+    private static func controlNames(_ application: Int32?) -> [String] {
+        guard let app = application.flatMap(NSRunningApplication.init) ?? NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != getpid(), !LiveHardLines.isBlocked(bundleID: app.bundleIdentifier) else { return [] }
+        return LiveAccessibility.controlNames(in: app.processIdentifier)
+    }
+
+    static func apps() -> [String] { openApps() + installedApps }
+
+    /// Read once: an app installed later is known after the next launch, or once it is open.
+    private static let installedApps: [String] = {
+        let folders = ["/Applications", NSHomeDirectory() + "/Applications", "/System/Applications"]
+        return appNames(folders.flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] })
+    }()
+
+    static func appNames(_ files: [String]) -> [String] {
+        unique(files.filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }.filter { $0.count <= maxKeywordLength }, atMost: 200)
     }
 
     private static func unique(_ values: [String], atMost limit: Int) -> [String] {

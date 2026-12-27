@@ -58,6 +58,9 @@ public struct VoiceOptions: Sendable {
     /// Names that may be said. Asked for, off the main thread, when hands-free opens and before the sound of a hold is
     /// uploaded. Never log them.
     public var keywords: @Sendable () -> [String] = { [] }
+    /// More names that may be said, such as those on screen. Only for recognition on this Mac: they are never part of a
+    /// session update. Asked for with each utterance, off the main thread. Never log them.
+    public var localHints: @Sendable () -> [String] = { [] }
     /// Push to talk: shortest audio worth committing on release (seconds).
     public var minCommit: TimeInterval = 0.1
     public var readyTimeout: TimeInterval = 5
@@ -103,7 +106,7 @@ public final class VoiceInput: Sendable {
         var options = options
         options.microphoneStartupTimeout = 2
         self.init(target: target, options: options, audio: Microphone(),
-                  connect: { try LocalSpeech() },
+                  connect: { [localHints = options.localHints] in try LocalSpeech(localHints: localHints) },
                   onStatus: onStatus, onLevel: onLevel)
     }
 

@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Speech recognition on the Mac now gets the names of installed apps and of controls in the front window as hints. The signed app can compare Apple's on-device recognizers on synthesized commands with `--compare-voice`, or on your own voice with `--test-my-voice`. Nothing said there is saved.
 - [Gemini through Antigravity](docs/setup.md#use-gemini-through-antigravity) now keeps one process for the whole session, runs each command as it streams in and recovers from a lost process. **Live Mode** and **Act while speaking** work with Gemini. Live Performance adds first command, time between actions and connection timings. The signed app can [compare providers](docs/live-mode.md#comparing-providers) on synthetic screens with `--benchmark-provider`.
 - [Pointing and drawing](docs/setup.md#pointing-and-drawing) for Full Desktop answers. Glance can point, circle, highlight and label on-screen targets, sketch paths, track scrolling locally and optionally follow your pointer between tasks. Answers can include rotatable 3D diagrams with selectable labels. The cursor motion adapts Farza’s MIT-licensed Clicky overlay.
 

@@ -34,6 +34,21 @@ enum SkySteerMain {
             app.run()
             return
         }
+        if CommandLine.arguments.contains("--compare-voice") {
+            Task {
+                await VoiceComparison.synthetic(names: SpeechHints.apps()) { print($0); fflush(stdout) }
+                exit(0)
+            }
+            app.run()
+            return
+        }
+        if CommandLine.arguments.contains("--test-my-voice") {
+            app.setActivationPolicy(.regular)
+            let window = VoiceTestView.window()
+            app.activate(ignoringOtherApps: true)
+            withExtendedLifetime(window) { app.run() }
+            return
+        }
         let delegate = AppDelegate(model: AppModel(backend: SystemBackend()))
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

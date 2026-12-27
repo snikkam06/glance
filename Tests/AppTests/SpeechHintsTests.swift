@@ -20,4 +20,13 @@ final class SpeechHintsTests: XCTestCase {
         let many = SpeechHints.keywords((10..<50).map { "\($0)" + String(repeating: "x", count: 38) })
         XCTAssertEqual(many.count, SpeechHints.maxKeywordsLength / 40)
     }
+
+    func testSpokenNamesAreShortLabelsOnly() {
+        XCTAssertEqual(SpeechHints.spoken(["Deploy Staging", " Deploy Staging ", "OK", "42 / 7", "Read our full privacy policy here", "Two\nlines"]),
+                       ["Deploy Staging"])
+    }
+
+    func testAppNamesComeFromBundlesOnly() {
+        XCTAssertEqual(SpeechHints.appNames(["Figma.app", ".DS_Store", "Utilities", "Notes.app", "Figma.app"]), ["Figma", "Notes"])
+    }
 }

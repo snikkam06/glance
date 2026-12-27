@@ -341,6 +341,32 @@ public enum LiveAccessibility {
         return application
     }
 
+    /// What the buttons, links and tabs in the front window are called, for recognizing speech on this Mac. Never what a
+    /// field holds. Takes `budget` milliseconds at most, plus one answer of the app.
+    public static func controlNames(in pid: Int32, limit: Int = 60, budget: Double = 40) -> [String] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        let until = nowMs() + budget
+        guard let window = element(app, kAXFocusedWindowAttribute) else { return [] }
+        var queue = [window], next = 0, names: [String] = []
+        while next < queue.count, next < 600, names.count < limit, nowMs() < until {
+            let current = queue[next]
+            next += 1
+            AXUIElementSetMessagingTimeout(current, 0.05) // the one of the app does not count for its elements
+            if spokenRoles.contains(value(current, kAXRoleAttribute) as? String ?? "") {
+                let name = [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap { value(current, $0) as? String }.first { !$0.isEmpty }
+                if let name { names.append(name) }
+            }
+            // A long list or table is no list of commands, and off screen most of it cannot be meant.
+            if let children = value(current, kAXVisibleChildrenAttribute) as? [AXUIElement] ?? value(current, kAXChildrenAttribute) as? [AXUIElement] {
+                queue += children.prefix(80)
+            }
+        }
+        return names
+    }
+
+    private static let spokenRoles: Set<String> = ["AXButton", "AXLink", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTab"]
+
     public static func target(at point: CGPoint, in pid: Int32? = nil) -> LiveTarget {
         var found: AXUIElement?
         guard AXIsProcessTrusted(), AXUIElementCopyElementAtPosition(root(pid), Float(point.x), Float(point.y), &found) == .success,
