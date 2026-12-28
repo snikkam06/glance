@@ -309,7 +309,7 @@ final class ClaudeLink: LiveTransport, @unchecked Sendable {
             let began = nowMs()
             do {
                 var link: Link?
-                if let known = chain, known.pictures + pictures(known) <= LiveSocket.maxPictures {
+                if let known = chain, known.pictures + pictures(known) <= ClaudeCode.maxPictures {
                     link = lock.withLock { current?.number == known.link && current?.state == .open && current?.inbox == nil ? current : nil }
                 }
                 if link == nil { chain = nil }
@@ -394,6 +394,7 @@ final class ClaudeLink: LiveTransport, @unchecked Sendable {
                 case .began(let id):
                     // The CLI began the reply again. Its first lines have already run and must not run twice.
                     guard !reply.hasOutput else { throw ProviderError.streamEnded }
+                    if turn == nil { log?.write("request_accepted") }
                     turn = id
                 case .thought:
                     if !hasThought { log?.write("first_thought") }
@@ -418,7 +419,7 @@ final class ClaudeLink: LiveTransport, @unchecked Sendable {
                         losses = 0
                         return link.state == .open && current === link
                     }
-                    guard continues, goesOn, pictures < LiveSocket.maxPictures else { return nil }
+                    guard continues, goesOn, pictures < ClaudeCode.maxPictures else { return nil }
                     return LiveSocket.Chain(responseID: String(link.number), lane: "cli", link: link.number, pictures: pictures, lines: reply.lines)
                 }
             }

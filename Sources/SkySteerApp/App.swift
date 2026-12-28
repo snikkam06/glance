@@ -18,7 +18,7 @@ enum SkySteerMain {
             return
         }
         if let flag = CommandLine.arguments.firstIndex(of: "--benchmark-provider") {
-            let values = Array(CommandLine.arguments.dropFirst(flag + 1)) + ["", "", ""]
+            let values = Array(CommandLine.arguments.dropFirst(flag + 1).prefix { !$0.hasPrefix("--") }) + ["", "", ""]
             Task {
                 print(await SpeedProbe.compare(values[0], rounds: Int(values[1]) ?? 1, scene: values[2].isEmpty ? nil : values[2]))
                 exit(0)

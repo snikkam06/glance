@@ -15,36 +15,48 @@ enum SpeedProbe {
     }
 
     /// Synthetic tasks with one provider, on the user's plan and with the model and level chosen in Settings.
-    static func compare(_ name: String, rounds: Int, scene: String? = nil) async -> String {
+    /// `--model`, `--effort` and `--speed` stand in for the settings, for this run only.
+    static func compare(_ name: String, rounds: Int, scene: String? = nil, arguments: [String] = CommandLine.arguments) async -> String {
+        func value(_ flag: String) -> String? {
+            arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        }
         guard let target = ProviderBenchmark.Target(rawValue: name) else {
             return "Use --benchmark-provider with one of: " + ProviderBenchmark.Target.allCases.map(\.rawValue).joined(separator: ", ")
         }
         guard target != .chatGPT else {
             guard signIn() else { return "Sign in to ChatGPT first." }
             defer { PlanAccess.shared.replace(nil) }
-            return await ProviderBenchmark.run(target, options: LiveOptions(config: planConfig()), rounds: rounds, only: scene)
+            let config = planConfig(model: value("--model"), effort: value("--effort"), speed: value("--speed"))
+            return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene, recordings: value("--record"))
+        }
+        if target == .claudeAPI {
+            guard let key = ClaudeKeyStore.load() else { return "Add an Anthropic API key first." }
+            let settings = UserDefaults.standard
+            let config = ProviderConfig(provider: .claudeAPI, model: value("--model") ?? settings.string(forKey: "claudeAPIModel") ?? ClaudeModel.haiku.id,
+                                        apiKey: key, thinking: value("--effort") ?? settings.string(forKey: "claudeAPIEffort"))
+            return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene, key: key, recordings: value("--record"))
         }
         if target == .claude {
             let settings = UserDefaults.standard
-            guard let model = settings.string(forKey: "claudeModel"), !model.isEmpty else { return "Choose a Claude model first." }
+            guard let model = value("--model") ?? settings.string(forKey: "claudeModel"), !model.isEmpty else { return "Choose a Claude model first." }
             let config = ProviderConfig(provider: .claude, model: model,
-                                        thinking: settings.string(forKey: "claudeEffort").flatMap { $0.isEmpty ? nil : $0 })
-            return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene)
+                                        thinking: (value("--effort") ?? settings.string(forKey: "claudeEffort")).flatMap { $0.isEmpty ? nil : $0 })
+            return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene, recordings: value("--record"))
         }
         guard let model = UserDefaults.standard.string(forKey: "geminiModel"), !model.isEmpty else { return "Choose a Gemini model first." }
         let config = ProviderConfig(provider: .antigravity, model: model, coordinates: .thousandths,
                                     thinking: UserDefaults.standard.string(forKey: "geminiThinking").flatMap { $0.isEmpty ? nil : $0 })
-        return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene)
+        return await ProviderBenchmark.run(target, options: LiveOptions(config: config), rounds: rounds, only: scene, recordings: value("--record"))
     }
 
-    private static func planConfig() -> ProviderConfig {
+    private static func planConfig(model: String? = nil, effort: String? = nil, speed: String? = nil) -> ProviderConfig {
         let settings = UserDefaults.standard
-        let model = settings.string(forKey: "model") ?? OpenAIModel.terra.id
+        let model = model ?? settings.string(forKey: "model") ?? OpenAIModel.terra.id
         let defaultEffort: ReasoningEffort = model == OpenAIModel.terra.id ? .noReasoning : .standard
         return ProviderConfig(model: model,
                                     apiKey: PlanAccess.reference,
-                                    effort: settings.string(forKey: "effort").flatMap(ReasoningEffort.init) ?? defaultEffort,
-                                    speed: settings.string(forKey: "requestedSpeed").flatMap(ServiceSpeed.init) ?? .fast)
+                                    effort: (effort ?? settings.string(forKey: "effort")).flatMap(ReasoningEffort.init) ?? defaultEffort,
+                                    speed: (speed ?? settings.string(forKey: "requestedSpeed")).flatMap(ServiceSpeed.init) ?? .fast)
     }
 
     static func checkSocket() async -> String {

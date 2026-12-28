@@ -47,6 +47,9 @@ struct LiveRequest: @unchecked Sendable {
             configure(&body)
             onTier(body["service_tier"] as? String ?? "omitted")
             return try LiveAPI.request(options: options, key: key, body: body)
+        case .messages:
+            return try ClaudeAPI.request(options: options, key: key, instructions: ClaudeCode.instructions(options, preview: planningOnly),
+                                         messages: [["role": "user", "content": claudeContent(chain: nil)]])
         case .chatCompletions, .acp, .claudeCode:
             let body = LiveAPI.chatBody(options: options, history: history, frame: frame, focus: focus)
             return try LiveAPI.chatRequest(options: options, body: body)

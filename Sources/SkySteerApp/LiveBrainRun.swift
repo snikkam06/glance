@@ -156,7 +156,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             (UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true)
         options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
             UserDefaults.standard.bool(forKey: "adaptiveReasoning")
-        options.liveMode = config.usesSubscription &&
+        options.liveMode = config.offersLiveMode &&
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
         let actWhileSpeaking: @Sendable () -> Bool = {
             config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)

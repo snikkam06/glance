@@ -216,7 +216,7 @@ import XCTest
     func testAFullConversationStartsOver() async throws {
         let link = link()
         var chain = try await send(link, request(["First"])).value
-        for _ in 2...LiveSocket.maxPictures + 1 {
+        for _ in 2...ClaudeCode.maxPictures + 1 {
             chain?.from = 1
             chain = try await send(link, request(["First", "Results"], chain: chain)).value
         }

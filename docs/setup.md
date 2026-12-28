@@ -109,16 +109,28 @@ Apple Speech transcribes audio on this Mac. Gemini receives text and selected im
 
 1. Install [Claude Code](https://code.claude.com/docs/en/setup). Glance looks for `claude` in `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 2. Run `claude auth login` in Terminal and sign in with your Claude plan. Sign-in happens entirely between you and Claude Code. Glance has no Claude sign-in of its own and never reads, stores or passes on your credentials.
-3. In **Connect a Model**, select **Claude**. Choose a **Model** and **Effort** from the options Claude Code reports for your account. Loading that list sends no prompt. Click **Check Model** after changing either choice. This uses your plan to test a synthetic image.
+3. In **Connect a Model**, select **Claude** and leave billing on **Plan**. Choose a **Model** and **Effort** from the options Claude Code reports for your account. Loading that list sends no prompt. Click **Check Model** after changing either choice. This uses your plan to test a synthetic image.
 4. Review the disclosure before **Start Now**. Switch back to **OpenAI → ChatGPT** to use your existing ChatGPT settings.
 
-**Only a Claude plan is used.** Glance starts Claude Code without your shell's environment, so an `ANTHROPIC_API_KEY` set there is not used. Before sending anything it asks Claude Code who is signed in, and stops if the answer is an API key, a cloud provider or nobody. If Claude rejects an expired sign-in, repeat step 2. `claude auth status` can still say that you are signed in when that happens.
+**Plan never uses an API key.** Glance starts Claude Code without your shell's environment, so an `ANTHROPIC_API_KEY` set there is not used. Before sending anything it asks Claude Code who is signed in, and stops if the answer is an API key, a cloud provider or nobody. If Claude rejects an expired sign-in, repeat step 2. `claude auth status` can still say that you are signed in when that happens.
 
 Apple Speech transcribes audio on this Mac. Claude receives text and selected images. With **Act while speaking** on, that includes partial text and up to two screenshots before you finish a sentence. Claude Code runs without tools, without your settings, hooks, plugins, memory files and MCP servers, and is told to save no conversation. Its replies go through the usual input checks as they arrive.
 
 Each task has a Claude Code process of its own, so follow-up requests send only what is new. A second process waits in reserve for a correction or the next task, and **Act while speaking** keeps one more. Each uses about 200 MB of memory until **End Session**. [Live Mode](live-mode.md) works as with ChatGPT. [Adaptive reasoning](live-mode.md#adaptive-reasoning), speed tiers and effort None are unavailable with Claude.
 
 Anthropic's [terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to the unmodified CLI with your own plan, and ask developers to use API keys for products they build. They do not name apps that start your own CLI, as Glance does. Read them before you rely on this or offer it to others.
+
+## Use Claude with an API key
+
+**Opt-in and billed separately.** This does not use a Claude plan and does not need Claude Code.
+
+1. Create a key in the [Claude Console](https://platform.claude.com/settings/keys).
+2. In **Connect a Model**, select **Claude**, then **API key**. Paste the key and choose a **Model** and **Effort**. Glance starts with Claude Opus 5.6 at Low.
+3. Click **Check Model**. It sends a synthetic image and is billed to the key. A key that passes is saved in your Keychain, apart from the OpenAI one. **Forget Key** removes it.
+
+If no key is pasted, Glance uses `ANTHROPIC_API_KEY` from its launch environment and never saves it. Both are read only while **API key** is selected for Claude. Glance never switches between the plan and the key by itself, also not when one of them fails.
+
+The key works like the plan: the same instructions, messages, memory of earlier screens, limits, **Act while speaking** and [Live Mode](live-mode.md). Only the sign-in, the billing and the way requests travel differ. Requests go straight to `api.anthropic.com`. Each one repeats the conversation of the task so far, up to 12 pictures, and Anthropic's prompt cache answers for the repeated part at a lower price. Previews and the extra requests of Live Mode are billed too. Turn either off to send less. [Adaptive reasoning](live-mode.md#adaptive-reasoning), speed tiers and warm-up requests are not available with Claude. Claude Opus 5.6 and Fable 5.2 need an account that lets Anthropic keep requests for 30 days. Others are turned away with error 400.
 
 ## Use a local model
 

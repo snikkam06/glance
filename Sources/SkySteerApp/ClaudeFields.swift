@@ -48,7 +48,7 @@ struct ClaudeFields<Check: View>: View {
             if case .failed(let problem) = model.vision {
                 Text(problem).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
             }
-            Text("Install [Claude Code](https://code.claude.com/docs/en/setup) and run `claude auth login` with your Claude plan. Glance never sees your sign-in and refuses to use an API key. Check Model uses your plan.")
+            Text("Install [Claude Code](https://code.claude.com/docs/en/setup) and run `claude auth login` with your Claude plan. Glance never sees your sign-in, and this choice never uses an API key. Check Model uses your plan.")
                 .font(Theme.caption).fixedSize(horizontal: false, vertical: true)
         }
         .task(id: refresh) {

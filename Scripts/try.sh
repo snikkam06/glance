@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build a trial copy without replacing the normal package or using a shell key.
 set -euo pipefail
-unset OPENAI_API_KEY
+unset OPENAI_API_KEY ANTHROPIC_API_KEY
 cd "$(dirname "$0")/.."
 
 if (( $# )); then
@@ -28,4 +28,4 @@ out="$PWD/dist/try"
 Scripts/package.sh --out "$out"
 require_quit
 echo "Starting Glance. Use the cursor icon in the menu bar to find Settings."
-open --env OPENAI_API_KEY= "$out/Glance.app"
+open --env OPENAI_API_KEY= --env ANTHROPIC_API_KEY= "$out/Glance.app"

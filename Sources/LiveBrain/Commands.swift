@@ -568,7 +568,7 @@ public struct LiveProfile: Sendable, Equatable {
         switch provider {
         case .openAI: return .openAI
         case .antigravity: return .antigravity
-        case .claude: return .claude
+        case .claude, .claudeAPI: return .claude
         case .local: return .local(coordinates: coordinates)
         }
     }

@@ -35,9 +35,11 @@ public struct AgentProgram: Sendable {
         AgentProgram(locate: { try find("claude", orElse: "Install Claude Code and sign in with claude auth login.") },
                      arguments: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                                  "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]
-                        + (model.map { ["--model", $0] } ?? []) + (effort.map { ["--effort", $0] } ?? []) + ["--system-prompt", instructions],
+                        + (model.map { ["--model", $0] } ?? []) + (effort.map { ["--effort", $0 == ClaudeModel.noThinking ? "low" : $0] } ?? []) + ["--system-prompt", instructions],
                      // It finds its sign-in in the Keychain by the user's name.
-                     environment: ["USER": NSUserName(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"])
+                     environment: ["USER": NSUserName(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"]
+                        // Documented to turn thinking off for the models that allow it.
+                        .merging(effort == ClaudeModel.noThinking ? ["MAX_THINKING_TOKENS": "0"] : [:]) { $1 })
     }
 }
 

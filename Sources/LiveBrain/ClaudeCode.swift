@@ -102,6 +102,16 @@ enum ClaudeCode {
     }
 }
 
+/// What Claude is told. The user's plan and their API key differ only in who carries it and who is billed, so both take
+/// the instructions, the messages and the length of a conversation from here.
+extension ClaudeCode {
+    /// Pictures one conversation holds before it starts over. They are read from the prompt cache, so more of them cost
+    /// little time, while a conversation that starts over has forgotten what it saw.
+    static let maxPictures = 12
+
+    static func instructions(_ options: LiveOptions, preview: Bool) -> String { LivePrompt.agent(options, preview: preview) }
+}
+
 extension LiveRequest {
     /// The content of one message to Claude: what is new since `chain`, or the whole context.
     func claudeContent(chain: LiveSocket.Chain?) -> [[String: Any]] {

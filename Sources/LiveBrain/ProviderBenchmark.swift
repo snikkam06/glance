@@ -13,6 +13,8 @@ public enum ProviderBenchmark {
         case gemini, chatGPT = "chatgpt"
         /// Claude through the user's Claude Code CLI.
         case claude
+        /// Claude on Anthropic's own API, billed to the user's key.
+        case claudeAPI = "claude-api"
     }
 
     /// How to reach the models. Replaced in tests.
@@ -21,6 +23,10 @@ public enum ProviderBenchmark {
         /// Nil starts the provider's own CLI.
         var agent: (@Sendable (String) throws -> any AgentChannel)?
         var reader: LiveReader?
+        /// Only for the API. Held in memory and never part of a report.
+        var key = ""
+        /// Where to keep the drawn screens and the replies to them, for finding out why a task failed.
+        var recordings: String?
     }
 
     struct Trial {
@@ -30,20 +36,76 @@ public enum ProviderBenchmark {
         var firstOutput: [Double] = [], firstCommand: [Double] = [], between: [Double] = []
         var firstInput: Double?, total = 0.0, recovery: Double?
         var stats: TransportStats?, tiers: [String] = []
+        /// One for each request, from the same content-free trace the app keeps.
+        var requests: [Request] = []
     }
 
-    static let scenes: [BenchmarkScene] = [.simple, .sequence, .moved, .correction, .recall]
+    /// When things happened in one request, in ms after it was sent, and what it cost.
+    struct Request: Equatable {
+        /// Since the words, the last input, or the reply before it: what Glance itself took to get here.
+        var prepared: Double?
+        var accepted: Double?, thought: Double?, output: Double?, command: Double?, input: Double?, done: Double?
+        var bytes = 0, commands = 0, isChained = false
+        var tokens: (input: Int, cached: Int, thought: Int, output: Int) = (0, 0, 0, 0)
+
+        static func == (a: Request, b: Request) -> Bool {
+            a.prepared == b.prepared && a.accepted == b.accepted && a.thought == b.thought && a.output == b.output && a.command == b.command
+                && a.input == b.input && a.done == b.done && a.bytes == b.bytes && a.commands == b.commands && a.isChained == b.isChained
+                && a.tokens == b.tokens
+        }
+
+        /// Reads the lines of a trace. Every provider writes the same events, so they are measured alike.
+        static func read(_ lines: [Substring]) -> [Request] {
+            var requests: [Int: Request] = [:], sentAt: [Int: Double] = [:], order: [Int] = [], ready: Double?
+            for line in lines {
+                guard let event = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                      let name = event["event"] as? String, let at = event["t_ms"] as? Double else { continue }
+                func amount(_ key: String) -> Int { (event[key] as? NSNumber)?.intValue ?? 0 }
+                if name == "words_used" { ready = event["sent_ms"] as? Double ?? at }
+                // The first request of a task and the task itself share the numbering of the session.
+                guard let number = event["request"] as? Int else { continue }
+                if name == "request_sent", sentAt[number] == nil {
+                    var request = Request()
+                    (request.prepared, request.bytes, request.isChained) = (ready.map { at - $0 }, amount("body_bytes"), event["chained"] as? Bool ?? false)
+                    (requests[number], sentAt[number]) = (request, at)
+                    order.append(number)
+                }
+                guard var request = requests[number], let sent = sentAt[number] else { continue }
+                switch name {
+                case "request_accepted": request.accepted = request.accepted ?? at - sent
+                case "first_thought": request.thought = request.thought ?? at - sent
+                case "first_output": request.output = request.output ?? at - sent
+                case "command_ready": request.command = request.command ?? at - sent
+                case "command_executed":
+                    request.commands += 1
+                    if let posted = event["posted_ms"] as? Double {
+                        request.input = request.input ?? posted - sent
+                        ready = posted
+                    }
+                case "response_done":
+                    request.done = at - sent
+                    request.tokens = (amount("input_tokens"), amount("cached_tokens"), amount("thought_tokens"), amount("output_tokens"))
+                default: break
+                }
+                requests[number] = request
+            }
+            return order.compactMap { requests[$0] }
+        }
+    }
+
+    static let scenes: [BenchmarkScene] = [.simple, .sequence, .moved, .correction, .recall, .visual, .menu, .form, .browser, .cancel, .long]
 
     /// Rounds run one after the other, as a burst would measure the provider's queue. The first task of each round is
     /// given at once, the others when the connection is ready, as it is when the user has started Glance before.
-    @MainActor public static func run(_ target: Target, options: LiveOptions, rounds: Int, only scene: String? = nil) async -> String {
+    @MainActor public static func run(_ target: Target, options: LiveOptions, rounds: Int, only scene: String? = nil, key: String = "",
+                                      recordings: String? = nil) async -> String {
         let only = scene.flatMap(BenchmarkScene.init)
         guard scene == nil || only.map(scenes.contains) == true else { return "Scenes: " + scenes.map(\.rawValue).joined(separator: ", ") }
-        return await run(target, options: options, rounds: rounds, connections: Connections(), only: only)
+        return await run(target, options: options, rounds: rounds, connections: Connections(key: key, recordings: recordings), only: only)
     }
 
     @MainActor static func run(_ target: Target, options: LiveOptions, rounds: Int, connections: Connections,
-                               only scene: BenchmarkScene? = nil) async -> String {
+                               only scene: BenchmarkScene? = nil, among scenes: [BenchmarkScene] = scenes) async -> String {
         var trials: [Trial] = []
         for _ in 0..<max(1, rounds) {
             let all = [(.simple, true)] + scenes.map { ($0, false) } as [(BenchmarkScene, Bool)]
@@ -72,13 +134,21 @@ public enum ProviderBenchmark {
         defer { NotificationCenter.default.removeObserver(observer) }
         var trial = Trial(scene: scene, isCold: isCold), options = target == .geminiBefore ? options.oneShot() : options
         options.liveMode = target != .geminiBefore
-        options.maxTurns = 12
+        options.maxTurns = scene == .long ? 20 : 12
         options.continuesConversation = target == .geminiContinued
         let (provider, model, thinking) = (options.provider, options.model, options.thinking)
         let agent = connections.agent ?? { try AgentProcess(provider: provider, model: model, thinking: thinking, instructions: $0) }
         var requestAt = 0.0, hasCommand = false, sawMiddle = false, sawResult = false, changedAt: Double?
-        let brain = LiveBrain(options: options, key: target == .chatGPT ? PlanAccess.reference : "", frames: screen,
-                              desktop: BenchmarkDesktop(screen), sink: screen, log: nil, onEvent: { event in
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("glance-benchmark-" + UUID().uuidString)
+        let log = try? LiveRunLog(folder: folder.path)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recorder = connections.recordings.map { folder -> SessionRecorder in
+            let toggle = RecordingSwitch()
+            toggle.isOn = true
+            return SessionRecorder(toggle: toggle, folder: folder, trace: nil)
+        }
+        let brain = LiveBrain(options: options, key: target == .chatGPT ? PlanAccess.reference : connections.key, frames: screen,
+                              desktop: BenchmarkDesktop(screen), sink: screen, log: log, onEvent: { event in
             switch event.kind {
             case .request:
                 (requestAt, hasCommand) = (nowMs(), false)
@@ -96,7 +166,7 @@ public enum ProviderBenchmark {
                 trial.ending = event.kind.rawValue
             default: break
             }
-        }, reader: connections.reader, connect: connections.connect, performance: metrics, agent: agent)
+        }, reader: connections.reader, connect: connections.connect, recorder: recorder, performance: metrics, agent: agent)
         brain.start()
         if !isCold {
             let limit = nowMs() + 15_000
@@ -106,6 +176,13 @@ public enum ProviderBenchmark {
         var spokenAt = start
         brain.submit(scene.instruction)
         while brain.isTaskOpen, nowMs() - start < 60_000, !Task.isCancelled {
+            // Stop while the reply about the second screen is on its way, then ask for something new at once.
+            if scene == .cancel, sawMiddle, changedAt == nil {
+                try? await Task.sleep(for: .milliseconds(80))
+                brain.stopTask(.cancelled)
+                changedAt = nowMs()
+                brain.submit("Click Finish. Check for Complete.")
+            }
             if scene == .correction, sawMiddle, changedAt == nil {
                 try? await Task.sleep(for: .milliseconds(120))
                 guard brain.isTaskOpen, screen.result.step == 1 else { break }
@@ -131,10 +208,13 @@ public enum ProviderBenchmark {
         trial.wrong = screen.result.errors
         trial.firstInput = inputs.first.map { $0 - start }
         // The pause for the correction is the user's.
-        if scene == .correction { trial.recovery = changedAt.flatMap { at in inputs.last { $0 > at }.map { $0 - at } } }
+        if scene == .correction || scene == .cancel { trial.recovery = changedAt.flatMap { at in inputs.last { $0 > at }.map { $0 - at } } }
         else { trial.between = zip(inputs.dropFirst(), inputs).map { $0 - $1 } }
         trial.succeeded = inputs.count == scene.steps && trial.wrong == 0 && sawResult && ["finished", "answered"].contains(trial.ending)
-            && (scene != .correction || changedAt != nil)
+            && (![.correction, .cancel].contains(scene) || changedAt != nil)
+        if let path = log?.path, let text = try? String(contentsOfFile: path, encoding: .utf8) {
+            trial.requests = Request.read(text.split(separator: "\n"))
+        }
         return trial
     }
 
@@ -148,14 +228,23 @@ public enum ProviderBenchmark {
 
     private static func report(_ target: Target, _ options: LiveOptions, _ trials: [Trial]) -> String {
         func spread(_ name: String, _ values: [Double]) -> String {
-            guard let middle = percentile(values, 0.5), let high = percentile(values, 0.95) else { return "" }
-            return " \(name)=\(Int(middle.rounded()))/\(Int(high.rounded()))"
+            guard let middle = percentile(values, 0.5), let high = percentile(values, 0.9), let highest = percentile(values, 0.95) else { return "" }
+            return " \(name)=\(Int(middle.rounded()))/\(Int(high.rounded()))/\(Int(highest.rounded()))"
         }
         var lines = trials.map { trial -> String in
             let ms = { (value: Double?) in value.map { String(Int($0.rounded())) } ?? "-" }
             var line = "trial target=\(target.rawValue) scene=\(trial.scene.rawValue) cold=\(trial.isCold) ok=\(trial.succeeded) wrong=\(trial.wrong) "
                 + "turns=\(trial.turns) ending=\(trial.ending) first_input=\(ms(trial.firstInput)) total=\(ms(trial.total)) recovery=\(ms(trial.recovery))"
-            line += " first_output=\(trial.firstOutput.map { ms($0) }.joined(separator: ","))"
+            func list(_ name: String, _ values: [String]) -> String { " \(name)=" + values.joined(separator: ",") }
+            line += list("first_output", trial.firstOutput.map { ms($0) }) + list("first_command", trial.firstCommand.map { ms($0) })
+                + list("between", trial.between.map { ms($0) })
+            let requests = trial.requests
+            line += list("prepared", requests.map { ms($0.prepared) }) + list("accepted", requests.map { ms($0.accepted) })
+                + list("thinking_at", requests.map { ms($0.thought) }) + list("output_at", requests.map { ms($0.output) })
+                + list("command_at", requests.map { ms($0.command) }) + list("input_at", requests.map { ms($0.input) })
+                + list("done_at", requests.map { ms($0.done) }) + list("commands", requests.map { String($0.commands) })
+                + list("bytes", requests.map { String($0.bytes) })
+                + list("tokens", requests.map { "\($0.tokens.input):\($0.tokens.cached):\($0.tokens.thought):\($0.tokens.output)" })
             if let stats = trial.stats {
                 line += " process=\(ms(stats.processMs)) handshake=\(ms(stats.initializeMs)) session=\(ms(stats.sessionMs)) launches=\(stats.launches)"
                     + " recoveries=\(stats.recoveries) reused=\(stats.reused)/\(stats.requests) continued=\(stats.continued)"
@@ -165,7 +254,7 @@ public enum ProviderBenchmark {
             if !trial.tiers.isEmpty { line += " speed=" + Set(trial.tiers).sorted().joined(separator: ",") }
             return line
         }
-        lines.append("# median/p95 in ms. target=\(target.rawValue) model=\(options.model) thinking=\(options.thinking ?? options.effort)")
+        lines.append("# median/p90/p95 in ms. target=\(target.rawValue) model=\(options.model) thinking=\(options.thinking ?? options.effort) requested_speed=\(target == .chatGPT ? options.tier : "-")")
         for (name, group) in [("cold", trials.filter(\.isCold)), ("warm", trials.filter { !$0.isCold })]
             + scenes.map({ scene in ("warm " + scene.rawValue, trials.filter { !$0.isCold && $0.scene == scene }) }) where !group.isEmpty {
             lines.append("\(name): ok=\(group.filter(\.succeeded).count)/\(group.count) wrong=\(group.map(\.wrong).reduce(0, +))"

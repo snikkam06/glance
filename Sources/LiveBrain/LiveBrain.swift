@@ -101,7 +101,8 @@ public struct Sent: Sendable {
     /// What the open task was asked and has done.
     private var ledger = Ledger()
     private let advice = StrategyAdvice()
-    private var usesSubscription: Bool { options.provider.usesAgentCLI || options.provider == .openAI && key == PlanAccess.reference }
+    /// A plan, or Claude's key, which works like the plan.
+    private var launchesDirectly: Bool { options.provider.usesAgentCLI || options.provider == .claudeAPI || options.provider == .openAI && key == PlanAccess.reference }
     private var adaptive: Bool { options.adaptiveReasoning && options.provider == .openAI }
     /// Commands sent since the newest picture the model has seen, with what already shows that they worked.
     private var unseen: [(id: Int, evidence: Executor.Evidence)] = []
@@ -167,7 +168,7 @@ public struct Sent: Sendable {
             previewSocket = options.isOneShot ? nil : link(preview: true)
         case .claudeCode:
             func link(preview: Bool) -> ClaudeLink? {
-                let instructions = LivePrompt.agent(options, preview: preview)
+                let instructions = ClaudeCode.instructions(options, preview: preview)
                 return agent.map { agent in
                     // Each preview stands alone, and one process waiting for the next is enough.
                     ClaudeLink(continues: !preview, keepsSpare: true, log: preview ? nil : log) { try agent(instructions) }
@@ -175,6 +176,7 @@ public struct Sent: Sendable {
             }
             socket = options.isOneShot ? nil : link(preview: false)
             previewSocket = options.isOneShot ? nil : link(preview: true)
+        case .messages: (socket, previewSocket) = (reader == nil ? ClaudeConversation(key: key) : nil, nil)
         case .chatCompletions: (socket, previewSocket) = (nil, nil)
         }
         let provider = options.provider
@@ -187,6 +189,8 @@ public struct Sent: Sendable {
                 try await Antigravity.read(request, model: options.model, thinking: options.thinking, first: first, line: line)
             case .claudeCode:
                 try await ClaudeCode.read(request, model: options.model, effort: options.thinking, first: first, line: line)
+            case .messages:
+                try await ClaudeAPI.read(request, log: log, session: defaultSession, onFirst: first, onLine: line)
             case .chatCompletions:
                 try await LiveAPI.readChat(request, localAddress: provider.destinationAddress, log: log,
                                            session: defaultSession, onFirst: first, onLine: line)
@@ -243,9 +247,9 @@ public struct Sent: Sendable {
         guard gate.currentSpeech(ticket, revision), pending.isEmpty, !stopRequested else { return }
         let flight = flights[ticket] ?? newFlight(ticket)
         flights[ticket] = flight
-        // Only an OpenAI API key has separate lanes for this on the command connection.
+        // Only an OpenAI API key has separate lanes for this on the command connection. The Claude API needs no connection.
         let options = options, socket = previewSocket ?? (options.provider.usesWebSocket ? socket : nil), key = key, read = reader
-        let isOffered = options.provider.supportsPreviews && (socket != nil || options.provider.usesWebSocket)
+        let isOffered = options.provider.supportsPreviews && (socket != nil || options.provider.usesWebSocket || options.provider == .claudeAPI)
         let subject = (taskOpen ? ledger : interrupted?.ledger)?.subject
         flight.update(text, revision: revision, live: options.liveMode, socket: socket) { words, frame, steering in
             guard isOffered, !Task.isCancelled else { return nil }
@@ -594,7 +598,8 @@ public struct Sent: Sendable {
         try Task.checkCancellation()
         var options = LiveOptions(config: config).oneShot()
         // A local model may use either unit and is asked for one. Claude is only ever used with pixels.
-        options.coordinates = config.provider == .claude ? .pixels : .thousandths
+        let isClaude = config.provider == .claude || config.provider == .claudeAPI
+        options.coordinates = isClaude ? .pixels : .thousandths
         let profile = options.profile
         let jpeg = try ImageEncoder.jpeg(marker.frame())
         let size = CGSize(width: marker.width, height: marker.height)
@@ -602,7 +607,14 @@ public struct Sent: Sendable {
                               capturedAt: nowMs())
         let history: [[String: Any]] = [["role": "user", "content": "Instruction: \(VisionMarker.task)"]]
         let body = LiveAPI.chatBody(options: options, history: history, frame: frame)
-        let request = try LiveAPI.chatRequest(options: options, body: body)
+        let request: URLRequest
+        if config.provider == .claudeAPI {
+            let (instructions, content) = try ClaudeCode.parts(JSONSerialization.data(withJSONObject: body))
+            request = try ClaudeAPI.request(options: options, key: config.apiKey ?? "", instructions: instructions,
+                                            messages: [["role": "user", "content": content]])
+        } else {
+            request = try LiveAPI.chatRequest(options: options, body: body)
+        }
         final class LineCollector: @unchecked Sendable {
             private let lock = NSLock()
             private var lines: [String] = []
@@ -616,6 +628,11 @@ public struct Sent: Sendable {
             }
             if config.provider == .claude {
                 return try await ClaudeCode.read(request, model: config.model, effort: config.thinking, first: {}, line: { collector.add($0) })
+            }
+            if config.provider == .claudeAPI {
+                try await ClaudeAPI.read(request, log: nil, session: session ?? LiveAPI.session(for: config.provider),
+                                         onFirst: {}, onLine: { collector.add($0) })
+                return
             }
             try await LiveAPI.readChat(request, localAddress: config.provider.destinationAddress, log: nil,
                                        session: session ?? LiveAPI.session(for: config.provider),
@@ -670,7 +687,7 @@ public struct Sent: Sendable {
             guard config.provider != .antigravity else { throw ProviderError.visionCheckFailed("Gemini must use 0–1000 coordinates") }
             return .pixels
         case (false, true):
-            guard config.provider != .claude else { throw ProviderError.visionCheckFailed("Claude must use pixel coordinates") }
+            guard !isClaude else { throw ProviderError.visionCheckFailed("Claude must use pixel coordinates") }
             return .thousandths
         case (false, false):
             throw ProviderError.visionCheckFailed("the click missed the marker")
@@ -820,7 +837,7 @@ public struct Sent: Sendable {
                 }
                 // A typed Send or final-only voice command can use the same
                 // checked launch path. Never consume the prefix of a longer task.
-                guard standalone, options.liveMode, usesSubscription,
+                guard standalone, options.liveMode, launchesDirectly,
                       desktop.applicationPID == nil, words.sent?.focusReady != false,
                       let route = VoiceNavigation.directLaunch(words.text) else { return nil }
                 return (words, newFlight(words.utterance), route)
@@ -1393,8 +1410,15 @@ public struct Sent: Sendable {
                     results.append("Condition unavailable. The remaining lines did not run.")
                     break
                 }
+                if case .click(let label) = condition, options.queuesNamedLabelsOnly, pacing.input != nil,
+                   !LiveCondition.isNamed(label, in: ledger.instructions) {
+                    results.append("click_label did not run, because the user did not name that button. Choose from the current image.")
+                    commands += 1
+                    refused = true
+                    break
+                }
                 let match = await Self.resolve(condition, frames: frames, desktop: desktop, expectedPID: expectedPID,
-                                               geometry: frame.geometry, earliest: pacing.input,
+                                               geometry: frame.geometry, earliest: pacing.input, patience: options.labelPatience,
                                                valid: { self.gate.isCurrent(run) && !self.stopRequested && !self.speaking })
                 guard gate.isCurrent(run), !stopRequested, !speaking, pending.isEmpty else { heldUp = true; break }
                 switch match {
