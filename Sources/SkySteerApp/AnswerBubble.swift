@@ -254,6 +254,7 @@ final class BubblePanel: NSPanel {
     private var watches: Set<AnyCancellable> = []
     /// The run whose answer the user closed. It is not shown again.
     private var closedRun: Int?
+    private var hiddenByUser = false
 
     init(model: AppModel, state: HUDController, guidance: AnswerGuidance, capsule: @escaping () -> CGRect) {
         self.guidance = guidance
@@ -270,6 +271,7 @@ final class BubblePanel: NSPanel {
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.setAccessibilityLabel("Glance answer")
+        CapturePrivacy.apply(to: panel)
         let view = AnswerBubbleView(bubble: bubble, copy: { [weak self] in self?.copy() }, close: { [weak self] in self?.close() })
         panel.contentViewController = NSHostingController(rootView: view.modifier(VisiTheme(colors: state.colors)))
         model.$hud.removeDuplicates().combineLatest(model.$mode).receive(on: RunLoop.main)
@@ -336,8 +338,16 @@ final class BubblePanel: NSPanel {
         }
         card = placement.card
         panel.setFrame(placement.frame, display: true)
-        panel.orderFrontRegardless()
+        if !hiddenByUser { panel.orderFrontRegardless() }
         state.answerOpen = true
+    }
+
+    /// Hides or restores the answer card without closing it.
+    func setHidden(_ hidden: Bool) {
+        guard hiddenByUser != hidden else { return }
+        hiddenByUser = hidden
+        if hidden { panel.orderOut(nil) }
+        else { update(hud: model.hud, live: model.mode == .live) }
     }
 
     /// How big the card is, without the room around it. Long answers stop at the height where they start to scroll.

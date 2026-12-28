@@ -234,6 +234,10 @@ import SkySteerCore
     var supportsVoice: Bool { draft.supportsVoice }
     var hasLive: Bool { live != nil }
     var canTakeTask: Bool { hasLive }
+    /// Glance's animated pointer is hidden while Execute runs if the user chose that.
+    var hidesCursorDuringLiveSession: Bool {
+        mode == .live && CompatibilitySettings.hideCursorDuringLiveSession
+    }
     /// A session that still works is ended first, so its start is never pressed twice by accident.
     var canStart: Bool { vision == .passed && (draft.provider != .local || detectedLocalCoordinates != nil) && !starting && !canTakeTask }
     var hasRequiredAccess: Bool { Permission.required.allSatisfy { permissions[$0] == true } }

@@ -13,6 +13,7 @@ public final class LiveGate: @unchecked Sendable {
     public func reviseSpeech(_ ticket: Int) -> Int? {
         lock.withLock {
             guard !closed, epoch == ticket, speaking else { return nil }
+            endPress()
             revision += 1
             return revision
         }
@@ -178,6 +179,7 @@ public final class LiveGate: @unchecked Sendable {
     public func isDiscarded(_ ticket: Int) -> Bool { lock.withLock { closed || ticket < max(lastStop, lastDiscard) } }
 
     private func step(held: Bool, stop: Bool) -> Int {
+        endPress()
         endDrag()
         if stop { endFocus() }
         epoch += 1
@@ -206,12 +208,35 @@ public final class LiveGate: @unchecked Sendable {
         }
     }
 
-    public func post(_ action: InputAction, run: Int, sink: any InputSink) throws {
-        try post(action, run: run, sink: sink, revision: nil)
+    private var pendingRelease: PendingRelease?
+
+    private func endPress() {
+        let release = pendingRelease
+        pendingRelease = nil
+        release?.send()
     }
 
-    func post(_ action: InputAction, run: Int, sink: any InputSink, revision: Int?,
-              destination: PointerDestination? = nil) throws {
+    func releasePress(_ press: PendingRelease) {
+        lock.withLock {
+            if pendingRelease === press { endPress() }
+        }
+    }
+
+    func beginPress(_ action: InputAction, run: Int, sink: any InputSink, revision: Int?,
+                    destination: PointerDestination?) throws -> PendingRelease? {
+        guard let device = sink as? any PreparedInputSink,
+              let press = try device.preparePress(action, destination: destination) else { return nil }
+        try validateEarlyInput(action, revision: revision)
+        return try lock.withLock {
+            guard permits(run, revision) else { throw Rejection.superseded }
+            guard pendingRelease == nil, releaseDrag == nil else { throw Rejection.inputFailed }
+            let release = try press()
+            pendingRelease = release
+            return release
+        }
+    }
+
+    private func validateEarlyInput(_ action: InputAction, revision: Int?) throws {
         if revision != nil {
             switch action {
             case .scroll: break
@@ -219,6 +244,15 @@ public final class LiveGate: @unchecked Sendable {
             default: throw Rejection.invalid
             }
         }
+    }
+
+    public func post(_ action: InputAction, run: Int, sink: any InputSink) throws {
+        try post(action, run: run, sink: sink, revision: nil)
+    }
+
+    func post(_ action: InputAction, run: Int, sink: any InputSink, revision: Int?,
+              destination: PointerDestination? = nil) throws {
+        try validateEarlyInput(action, revision: revision)
         // Drag tracking belongs to the window that received mouse-down, including
         // when the pointer crosses a window boundary or cancellation drains mouse-up.
         let recipient: PointerDestination?
@@ -242,6 +276,7 @@ public final class LiveGate: @unchecked Sendable {
         }
         try lock.withLock {
             guard permits(run, revision) else { throw Rejection.superseded }
+            guard pendingRelease == nil else { throw Rejection.inputFailed }
             switch action {
             case .dragMove, .dragUp: guard releaseDrag != nil else { throw Rejection.superseded }
             default: guard releaseDrag == nil else { throw Rejection.inputFailed }
@@ -403,12 +438,118 @@ struct StepContext {
     var retryingMenu = false
 }
 
+/// Timing only. Every prefix of a cancelled edit must match the requested text.
+struct HumanTypist {
+    private var state: UInt64
+    private var burstLeft = 0
+
+    private static let fastBigrams: Set<String> = [
+        "th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti", "es", "or", "te",
+        "of", "ed", "is", "it", "al", "ar", "st", "to", "nt", "ng", "se", "ha", "as", "ou",
+        "io", "le", "ve", "co", "me", "de", "hi", "ri", "ro", "ic", "ne", "ea", "ra", "ce",
+        "li", "ch", "ll", "be", "ma", "si", "om", "ur",
+    ]
+    private static let slowBigrams: Set<String> = [
+        "br", "gr", "pl", "qu", "un", "up", "my", "by", "gy", "vy", "za", "ze", "zo", "qa",
+    ]
+    private static let hands: [Character: Int] = {
+        var map: [Character: Int] = [:]
+        for character in "qwertasdfgzxcvb12345" { map[character] = 0 }
+        for character in "yuiophjklnm67890" { map[character] = 1 }
+        return map
+    }()
+    init(seed: UInt64 = UInt64.random(in: 1...UInt64.max)) {
+        state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
+    }
+
+    private mutating func unit() -> Double {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        z ^= z >> 31
+        return Double(z >> 11) / 9_007_199_254_740_992.0
+    }
+
+    private mutating func next(_ range: ClosedRange<Double>) -> Double {
+        range.lowerBound + (range.upperBound - range.lowerBound) * unit()
+    }
+
+    private mutating func nextInt(_ range: ClosedRange<Int>) -> Int {
+        let value = Double(range.lowerBound) + Double(range.upperBound - range.lowerBound) * unit()
+        return min(range.upperBound, max(range.lowerBound, Int(value.rounded())))
+    }
+
+    // Five characters per word. Normalize this passage's pauses together with
+    // the mean key dwell, retaining longer breaks at punctuation and between words.
+    mutating func schedule(_ pieces: [String], wpm: Int) -> (scale: Double, gaps: [Double]) {
+        var gaps: [Double] = []
+        for index in 0..<max(0, pieces.count - 1) {
+            gaps.append(flight(after: pieces[index], following: pieces[index + 1]))
+        }
+        let count = Double(max(1, pieces.count))
+        let duration = 12 * count / Double(CompatibilitySettings.boundedWPM(wpm))
+        let scale = duration / (count * 0.080 + gaps.reduce(0, +))
+        return (scale, gaps.map { $0 * scale })
+    }
+
+    mutating func initialPause() -> Double { next(0.18...0.42) }
+
+    mutating func flight(after piece: String) -> Double {
+        flight(after: piece, following: nil)
+    }
+
+    mutating func flight(after piece: String, following: String?) -> Double {
+        var delay = baseGap(after: piece, following: following)
+        if "!?".contains(piece) || piece == "." {
+            if unit() < 0.35 { delay += next(0.18...0.55) }
+            burstLeft = 0
+            return delay
+        }
+        if burstLeft <= 0 {
+            burstLeft = nextInt(3...8)
+            delay += next(0.08...0.24)
+        } else {
+            burstLeft -= 1
+            delay *= next(0.90...1.02)
+        }
+        if piece == " " && unit() < 0.20 { delay += next(0.06...0.18) }
+        return delay
+    }
+
+    private mutating func baseGap(after piece: String, following: String?) -> Double {
+        if piece == "\n" { return next(0.22...0.45) }
+        if piece == "\t" { return next(0.10...0.22) }
+        if ".!?".contains(piece) { return next(0.36...0.62) }
+        if ",;:".contains(piece) { return next(0.16...0.32) }
+        if piece == " " { return next(0.042...0.105) }
+        if piece.count == 1, let following, following.count == 1 {
+            let pair = piece.lowercased() + following.lowercased()
+            if Self.fastBigrams.contains(pair) { return next(0.018...0.050) }
+            if Self.slowBigrams.contains(pair) || pair.first == pair.last { return next(0.052...0.118) }
+            let first = Character(piece.lowercased()), second = Character(following.lowercased())
+            if let a = Self.hands[first], let b = Self.hands[second], a == b {
+                return next(0.036...0.090)
+            }
+            if let a = Self.hands[first], let b = Self.hands[second], a != b {
+                return next(0.022...0.065)
+            }
+        }
+        return next(0.026...0.082)
+    }
+
+}
+
 @MainActor final class Executor {
     let sink: any InputSink
     let gate: LiveGate
     let desktop: LiveDesktop
     let frames: LiveFrameSource
     private let liveMode: Bool
+    private let humanizeInput: Bool
+    private let typingWPM: @Sendable () -> Int
+    private let typingDelayScale: Double
+    private var humanTypist = HumanTypist()
     /// Throws when the user stopped, took over, or a newer instruction arrived.
     var checkUser: () throws -> Void = {}
     var speechRevision: Int?
@@ -448,8 +589,24 @@ struct StepContext {
         }
     }
 
-    init(sink: any InputSink, gate: LiveGate, desktop: LiveDesktop, frames: LiveFrameSource, liveMode: Bool = false) {
+    init(sink: any InputSink, gate: LiveGate, desktop: LiveDesktop, frames: LiveFrameSource, liveMode: Bool = false,
+         humanizeInput: Bool = false, typingWPM: @escaping @Sendable () -> Int = { CompatibilitySettings.defaultWPM },
+         typingDelayScale: Double = 1) {
         (self.sink, self.gate, self.desktop, self.frames, self.liveMode) = (sink, gate, desktop, frames, liveMode)
+        self.humanizeInput = humanizeInput
+        self.typingWPM = typingWPM
+        self.typingDelayScale = max(0, typingDelayScale)
+    }
+
+    private func humanPause(_ seconds: Double) async throws {
+        try user()
+        let scaled = max(0, seconds * typingDelayScale)
+        if scaled > 0 { try await Task.sleep(nanoseconds: UInt64(scaled * 1_000_000_000)) }
+        try user()
+    }
+
+    private func humanPause(_ range: ClosedRange<Double>) async throws {
+        try await humanPause(range.lowerBound == range.upperBound ? range.lowerBound : Double.random(in: range))
     }
 
     func perform(_ step: Step, _ context: StepContext) async -> Outcome {
@@ -474,6 +631,11 @@ struct StepContext {
         try user()
         try checkScope(context)
         if step.command.usesKeyboard { try await finishOpening(context) }
+        if humanizeInput, case .type(let text) = step.command, !text.isEmpty {
+            let pause = humanTypist.initialPause()
+            try await humanPause(pause * 65 / Double(CompatibilitySettings.boundedWPM(typingWPM())))
+            try checkScope(context)
+        }
         let frame = context.frame
         var points: [CGPoint] = []
         for (x, y) in step.coordinates {
@@ -498,6 +660,9 @@ struct StepContext {
         }
         var changed: Double?
         if step.command.isPointer, !holding { changed = try guardPoint(step, context) }
+        if step.command.usesKeyboard, expected(context).afterLaunch {
+            try await waitForLaunchFocus(context)
+        }
         try await waitForFocus(step, turn: context.turn)
         let inspected = try inspect(step, points, turn: context.turn)
         let target = inspected.targets.first ?? LiveTarget()
@@ -575,8 +740,7 @@ struct StepContext {
         } else if context.alignMenuPointer, !holding, speechRevision == nil, let point = points.first {
             destination = try pointerDestination(step, context, inspected: inspected, point: point, front: front)
         }
-        try await inject(step.command, points, target: target, destination: destination,
-                         seen: expected(context).frame, run: context.run)
+        try await inject(step, points, inspected: inspected, destination: destination, context: context)
         if case .wait = step.command {} else { earlyWakes = 0 }
         if let typed { evidence = typed }
         noteKeyboard(step.command, context, sentTo: target.element, at: started, latest: latest, windows: windows, front: front)
@@ -628,6 +792,7 @@ struct StepContext {
         var opening: Double?
         /// The reply has brought another app to the front, so points from the picture the model saw mean nothing any more.
         var hasSwitchedApp = false
+        var afterLaunch = false
     }
     private var keyboard: Keyboard?
     /// Keys in a row that were held back because much of the screen had changed. The brain gives up after a few: a screen
@@ -702,6 +867,8 @@ struct StepContext {
         }
         if command.usesKeyboard { (heldBack, next.front) = (0, .some(desktop.frontApp()?.pid)) } else { next.front = nil }
         next.opening = nil
+        next.afterLaunch = false
+        if case .openApp = command { next.afterLaunch = true }
         if case .openApp = command, let opened = desktop.frontApp()?.pid, opened != front {
             // It returns only once the app is in front, and the keys that follow are meant for that app. An app that was in
             // front already has not opened: what changed in it since the picture is news to the model.
@@ -733,6 +900,26 @@ struct StepContext {
         return "the click did not put the keyboard in a text field; look at the new image before typing"
     }
 
+    /// Let a transient launch panel disappear or Accessibility catch up to the
+    /// foreground app. Never adopt a new window as the planned keyboard target.
+    private func waitForLaunchFocus(_ context: StepContext) async throws {
+        let plan = expected(context)
+        guard let pid = plan.front ?? context.front else { return }
+        let known = Set(plan.windows.map(\.id))
+        let deadline = nowMs() + 450
+        while nowMs() < deadline, desktop.frontApp()?.pid == pid, !desktop.secureInput {
+            let focus = desktop.focus()
+            if focus.isPassword == true { throw Rejection.secureField }
+            let pending = focus.pid.map { $0 != pid } ?? false
+            let panel = plan.opening == nil && desktop.windows().contains {
+                $0.pid == pid && !$0.isOwn && !known.contains($0.id)
+            }
+            if !pending && !panel { return }
+            try await Task.sleep(for: .milliseconds(20))
+            try user()
+        }
+    }
+
     /// Apps move keyboard focus a moment after the click is posted, so typing in the same turn waits briefly for it.
     private func waitForFocus(_ step: Step, turn: Int) async throws {
         guard step.command.usesKeyboard else { return }
@@ -754,8 +941,12 @@ struct StepContext {
             return
         }
         guard !last.waited else { return }
-        while nowMs() < deadline {
+        // A known clicked field can finish activating after a page redraw.
+        // Allow the extra time only when we can identify the intended field.
+        let focusDeadline = deadline + (last.target.isTextInput ? 400 : 0)
+        while nowMs() < focusDeadline {
             let focus = desktop.focus()
+            if focus.isPassword == true || desktop.secureInput { throw Rejection.secureField }
             // The same here: it has the rest of this wait to build its tree.
             if !focus.isKnown, let pid = desktop.frontApp()?.pid { _ = desktop.wakeAccessibility(pid: pid) }
             // After a click on something unreadable, only a focus that moved shows that the click has arrived.
@@ -954,10 +1145,11 @@ struct StepContext {
         }
     }
 
-    private func inject(_ command: LiveCommand, _ points: [CGPoint], target: LiveTarget,
-                        destination: PointerDestination?, seen: LiveFrame, run: Int) async throws {
-        switch command {
-        case .wait(let ms): try await wait(ms, seen: seen)
+    private func inject(_ step: Step, _ points: [CGPoint], inspected: Inspection,
+                        destination: PointerDestination?, context: StepContext) async throws {
+        let run = context.run
+        switch step.command {
+        case .wait(let ms): try await wait(ms, seen: expected(context).frame)
         case .openApp(let name):
             if LiveHardLines.isBlocked(bundleID: name) {
                 throw Refusal(code: "blocked_app", message: "this app is off limits", reason: .blockedApp)
@@ -969,11 +1161,21 @@ struct StepContext {
             guard gate.isCurrent(run) else { throw Rejection.superseded }
         case .click(_, _, let kind):
             switch kind {
-            case .left: try post(.click(points[0], count: 1), run: run, destination: destination)
-            case .right: try post(.rightClick(points[0]), run: run, destination: destination)
+            case .left: try await press(.click(points[0], count: 1), run: run, destination: destination)
+            case .right: try await press(.rightClick(points[0]), run: run, destination: destination)
             case .double:
-                try post(.click(points[0], count: 1), run: run, destination: destination)
-                try post(.click(points[0], count: 2), run: run, destination: destination)
+                try await press(.click(points[0], count: 1), run: run, destination: destination)
+                if humanizeInput {
+                    try await humanPause(0.065...0.145)
+                    try checkScope(context)
+                    guard desktop.display() == context.frame.geometry.display else { throw Rejection.displayChanged }
+                    let current = try inspect(step, points, turn: context.turn)
+                    guard current.fronts == inspected.fronts, current.app == inspected.app,
+                          current.targets == inspected.targets else { throw Rejection.staleTarget }
+                    _ = try guardPoint(step, context)
+                    try user()
+                }
+                try await press(.click(points[0], count: 2), run: run, destination: destination)
             }
         case .drag:
             var last = points[0]
@@ -992,8 +1194,8 @@ struct StepContext {
             try post(.dragUp(points[0]), run: run)
         case .scroll(_, _, let direction, let amount):
             try post(.scroll(points[0], lines: direction == .down ? amount : -amount), run: run, destination: destination)
-        case .key(let chord): try post(.key(chord), run: run)
-        case .type(let text): try await type(text, target: target, run: run)
+        case .key(let chord): try await press(.key(chord), run: run)
+        case .type(let text): try await type(text, target: inspected.targets[0], run: run)
         case .listApps, .inspect, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .done, .finish, .cancelCurrentTask: break // the brain's own
         }
     }
@@ -1013,8 +1215,23 @@ struct StepContext {
         }
     }
 
+    private func press(_ action: InputAction, run: Int, destination: PointerDestination? = nil, dwellScale: Double = 1) async throws {
+        guard humanizeInput, let release = try gate.beginPress(action, run: run, sink: sink,
+            revision: speechRevision, destination: destination) else {
+            return try post(action, run: run, destination: destination)
+        }
+        defer { gate.releasePress(release) }
+        recordPost(action, destination: destination)
+        // The press has already happened. Count it even when cancellation shortens the dwell.
+        try? await Task.sleep(nanoseconds: UInt64(release.delay * dwellScale * 1_000_000_000))
+    }
+
     private func post(_ action: InputAction, run: Int, destination: PointerDestination? = nil) throws {
         try gate.post(action, run: run, sink: sink, revision: speechRevision, destination: destination)
+        recordPost(action, destination: destination)
+    }
+
+    private func recordPost(_ action: InputAction, destination: PointerDestination?) {
         systemPointer = destination?.alignCursor == true
         notePost()
         switch action {
@@ -1075,10 +1292,12 @@ struct StepContext {
     }
 
     private func type(_ text: String, target: LiveTarget, run: Int) async throws {
-        let app = desktop.frontApp()?.pid, pieces = Self.pieces(of: text)
+        let app = desktop.frontApp()?.pid, pieces = Self.pieces(of: text, humanized: humanizeInput)
+        let schedule = humanizeInput ? humanTypist.schedule(pieces, wpm: typingWPM()) : nil
         var field = target.element, typed = 0
         do {
             for (index, piece) in pieces.enumerated() {
+                let checkedAt = nowMs()
                 try user()
                 if index > 0 { try desktop.checkApplicationKeyboard() }
                 guard desktop.frontApp()?.pid == app else {
@@ -1099,13 +1318,22 @@ struct StepContext {
                     }
                     field = now
                 }
-                let action: InputAction = piece == "\n" ? .key(KeyChord("return")!) : piece == "\t" ? .key(KeyChord("tab")!) : .text(piece)
-                try post(action, run: run)
+                let overhead = (nowMs() - checkedAt) / 1000
+                let action: InputAction = piece == "\n" ? .key(KeyChord("return")!)
+                    : piece == "\t" ? .key(KeyChord("tab")!) : .text(piece)
+                try await press(action, run: run, dwellScale: schedule?.scale ?? 1)
                 // A multiline edit must stay in the same document after Return.
                 if piece == "\t" || (piece == "\n" && field?.role != "AXTextArea") { field = nil }
                 typed += piece.count
-                // Nothing left to send: words that arrive now must not make finished typing look undone.
-                if index < pieces.count - 1 { try await Task.sleep(nanoseconds: 4_000_000) }
+                if index < pieces.count - 1 {
+                    if let schedule {
+                        let gap = schedule.gaps[index]
+                        // Account for focus checks without ever catching up in a burst.
+                        try await humanPause(max(gap / 2, gap - overhead))
+                    } else {
+                        try await Task.sleep(nanoseconds: 4_000_000)
+                    }
+                }
             }
         } catch {
             guard typed > 0 else { throw error }
@@ -1120,7 +1348,16 @@ struct StepContext {
 
     /// Recheck focus between batches of at most 8 characters and 20 UTF-16 units.
     /// The sink sends a key pair per character. Line breaks and tabs stand alone.
-    nonisolated static func pieces(of text: String) -> [String] {
+    /// Humanized typing sends one grapheme per check so every key has its own dwell and flight time.
+    nonisolated static func pieces(of text: String, humanized: Bool = false) -> [String] {
+        if humanized {
+            return text.compactMap { character in
+                if character.isNewline { return "\n" }
+                if character == "\t" { return "\t" }
+                guard !character.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+                return String(character)
+            }
+        }
         var pieces: [String] = [], current = ""
         for character in text {
             let single = character.isNewline ? "\n" : character == "\t" ? "\t" : nil

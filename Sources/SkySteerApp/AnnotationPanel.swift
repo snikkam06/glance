@@ -141,6 +141,8 @@ struct AnnotationCanvas: View {
 
     private let panel: NSPanel
     private var host: NSHostingView<AnnotationCanvas>?
+    private var marks: [ScreenMark] = []
+    private var hiddenByUser = false
 
     init(window: NSPanel? = nil) {
         panel = window ?? Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
@@ -154,10 +156,12 @@ struct AnnotationCanvas: View {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.animationBehavior = .none
         panel.setAccessibilityElement(false)
+        CapturePrivacy.apply(to: panel)
     }
 
     func show(_ marks: [ScreenMark]) {
         guard !marks.isEmpty, let screen = NSScreen.screens.first else { return hide() }
+        self.marks = marks
         let frame = screen.frame
         let visible = screen.visibleFrame
         let safeArea = CGRect(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY,
@@ -174,8 +178,8 @@ struct AnnotationCanvas: View {
             host.autoresizingMask = [.width, .height]
             panel.contentView = host
             self.host = host
-            panel.orderFrontRegardless()
         }
+        if !hiddenByUser { panel.orderFrontRegardless() }
     }
 
     func hide() {
@@ -183,5 +187,14 @@ struct AnnotationCanvas: View {
         panel.orderOut(nil)
         panel.contentView = nil
         host = nil
+        marks = []
+    }
+
+    /// Hides or restores the drawings while keeping them for when the overlays return.
+    func setHidden(_ hidden: Bool) {
+        guard hiddenByUser != hidden else { return }
+        hiddenByUser = hidden
+        if hidden { panel.orderOut(nil) }
+        else if host != nil { panel.orderFrontRegardless() }
     }
 }

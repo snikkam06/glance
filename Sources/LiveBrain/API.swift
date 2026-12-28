@@ -1,5 +1,6 @@
 import Foundation
 import Providers
+import SkySteerCore
 
 public struct LiveOptions: Sendable {
     enum PromptVariant: Int, Sendable { case original = 1, current = 2, recovery = 3 }
@@ -7,6 +8,12 @@ public struct LiveOptions: Sendable {
     public var liveMode = false
     public var alignMenuPointer = false
     public var adaptiveReasoning = false
+    /// Outlier compatibility: type one grapheme at a time with natural pauses.
+    public var humanizeInput = false
+    /// Read the current target for each passage, including changes made during a session.
+    public var typingWPM: @Sendable () -> Int = { CompatibilitySettings.defaultWPM }
+    /// Unit tests shorten the pauses; the app keeps natural timing.
+    var typingDelayScale = 1.0
     public var provider: ModelProvider = .openAI
     public var model = "gpt-6.1-terra"
     public var effort = "low"

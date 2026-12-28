@@ -72,6 +72,8 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 
 **Act while speaking** lets familiar navigation commands like “Open Safari” or “Go back” start early. Longer requests can send up to two read-only previews as you speak. Switch this off in Settings if you prefer Glance to wait until you finish.
 
+**Undetectable mode** options in Settings can keep Glance's windows and menu-bar icon out of screen shares where supported and give synthetic typing and clicks Outlier-style pauses without using the clipboard. Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>H</kbd> anywhere to hide or restore all overlays. [How it works →](docs/outlier-compatibility.md)
+
 **On-device speech** uses Apple Speech for both push-to-talk and hands-free listening. If on-device recognition is unavailable, use typing. Optional local session recordings can contain screenshots and task content and are off by default.
 
 <details>

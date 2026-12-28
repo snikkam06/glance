@@ -79,7 +79,7 @@ struct CommandSpec {
         .init(name: "scroll", help: "Scroll at a point.", params: xy + [
             .init(name: "direction", kind: .word(["up", "down"]), help: "Where the view moves."),
             .init(name: "amount", kind: .number, help: "Lines, not pixels: 1 to 30. Default 5.", optional: true)]),
-        .init(name: "type", help: "Type text into the focused field. A line break presses Return.",
+        .init(name: "type", help: "Type text into the focused field. A line break presses Return. Use at most 900 characters per type line. Split longer passages across commands within the reply limit, preserving spaces exactly. Continue only the unsent remainder on the next turn.",
               params: [.init(name: "text", kind: .rest, help: "Exact text.")]),
         .init(name: "key", help: "Press one key or chord, such as return, cmd+a, shift+tab, cmd+comma, f5 or numpad1.",
               params: [.init(name: "keys", kind: .rest, help: "Joined with +.")]),
@@ -279,9 +279,36 @@ extension Step {
                           size: SIMD3(numbers[3], numbers[4], numbers[5]), label: label)
     }
 
+    /// Only expand literal text. Keep escape pairs together and never reinterpret
+    /// a suffix as a command. Leave oversized replies intact for normal rejection
+    /// if the complete passage would exceed this turn's remaining line budget.
+    static func typingLines(_ raw: String, remaining: Int) -> [String] {
+        guard remaining > 1, raw.hasPrefix("type "), raw.count > 2000,
+              raw.count <= 5 + 900 * min(remaining, 6), !raw.contains(where: \.isNewline) else { return [raw] }
+        var lines: [String] = [], chunk = "type ", length = 0
+        var characters = raw.dropFirst(5).makeIterator()
+        while let character = characters.next() {
+            let escaped = character == "\\" ? characters.next() : nil
+            let size = escaped == nil ? 1 : 2
+            if length + size > 900 {
+                lines.append(chunk)
+                chunk = "type "
+                length = 0
+            }
+            chunk.append(character)
+            if let escaped { chunk.append(escaped) }
+            length += size
+        }
+        lines.append(chunk)
+        return lines.count <= min(remaining, 6) ? lines : [raw]
+    }
+
     /// One line of compact text, e.g. `click 640 400 double`, `key return`, `type hello\n`.
     public init(line raw: String) throws {
-        guard raw.count <= 2000 else { throw CommandError(message: "line too long", code: CommandError.tooLong) }
+        guard raw.count <= 2000 else {
+            let message = raw.hasPrefix("type ") ? "This line did not run. Split the remaining text into type lines of at most 900 characters. Preserve spaces." : "line too long"
+            throw CommandError(message: message, code: CommandError.tooLong)
+        }
         let line = Self.normalize(raw)
         let name = String(line.prefix { $0 != " " })
         guard let spec = CommandSpec.all.first(where: { $0.name == name }) else {
