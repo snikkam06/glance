@@ -1,10 +1,12 @@
 import Foundation
+import LiveBrain
 import Providers
 
 /// The model provider chosen in Connect a Model.
 enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
     case openAI = "openai"
     case antigravity
+    case claude
     case local = "local"
 
     var id: String { rawValue }
@@ -13,16 +15,31 @@ enum ProviderChoice: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .openAI: return "OpenAI"
         case .antigravity: return "Gemini"
+        case .claude: return "Claude"
         case .local: return "Local model"
+        }
+    }
+
+    /// Requests go through a CLI the user has signed in to with their own plan.
+    var usesAgentCLI: Bool { self == .antigravity || self == .claude }
+
+    /// Who receives screens and text, for short notices.
+    var company: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .antigravity: return "Google"
+        case .claude: return "Anthropic"
+        case .local: return "your local server"
         }
     }
 }
 
-/// Settings from Connect a Model. An OpenAI key that passed Check Model is kept in the Keychain;
+/// Settings from Connect a Model. A key that passed Check Model is kept in the Keychain, one for each company;
 /// provider, model, effort, and local server settings are kept between launches in UserDefaults.
 struct ProviderDraft: Equatable {
     static let host = "api.openai.com"
     static let environmentName = "OPENAI_API_KEY"
+    static let claudeEnvironmentName = "ANTHROPIC_API_KEY"
     static let defaultModel = OpenAIModel.terra.id
 
     var provider: ProviderChoice = .openAI
@@ -38,6 +55,21 @@ struct ProviderDraft: Equatable {
     var localModel = ""
     var geminiModel = ""
     var geminiThinking: String?
+    /// A name Claude Code knows, such as `sonnet`, and an effort that model takes.
+    var claudeModel = ""
+    var claudeEffort: String?
+    /// Claude with an API key, which only the user chooses. The plan's own model and effort are kept apart from these.
+    var claudeKeyed = false
+    var claudeKey = ""
+    var claudeAPIModel = ClaudeModel.opus.id
+    var claudeAPIEffort = ClaudeModel.efforts[0]
+
+    var usesClaudeKey: Bool { provider == .claude && claudeKeyed }
+
+    /// The pasted key of the chosen provider, if it is one that takes a key.
+    var typedKey: String {
+        (usesClaudeKey ? claudeKey : provider == .openAI && !plan ? key : "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// What the effort picker offers for the OpenAI model.
     var efforts: [ReasoningEffort] { OpenAIModel.efforts(for: model) }
@@ -53,16 +85,16 @@ struct ProviderDraft: Equatable {
     /// Whether voice transcription is available for the chosen provider.
     var supportsVoice: Bool {
         switch provider {
-        case .openAI, .antigravity: return true
+        case .openAI, .antigravity, .claude: return true
         case .local: return false
         }
     }
 
     /// The provider's name in short notices.
-    var service: String { provider == .antigravity ? "Gemini" : plan ? "ChatGPT" : "OpenAI" }
+    var service: String { provider.usesAgentCLI ? provider.title : plan ? "ChatGPT" : "OpenAI" }
 
-    /// Live Mode sends more requests, so it is offered only as part of a plan.
-    var offersLiveMode: Bool { provider == .antigravity || provider == .openAI && plan }
+    /// Live Mode sends more requests, so an OpenAI key goes without it. Claude works alike with a plan and with a key.
+    var offersLiveMode: Bool { provider.usesAgentCLI || provider == .openAI && plan }
 
     /// Destination host/address shown in the footer disclosure.
     var destinationAddress: String {
@@ -70,19 +102,20 @@ struct ProviderDraft: Equatable {
         case .openAI:
             return Self.host
         case .antigravity: return ModelProvider.antigravity.destinationAddress
+        case .claude: return (claudeKeyed ? ModelProvider.claudeAPI : .claude).destinationAddress
         case .local:
             let port = parsedLocalPort ?? ModelProvider.defaultLocalPort
             return "\(ModelProvider.localHost):\(port)"
         }
     }
 
-    /// A pasted OpenAI key wins over `OPENAI_API_KEY`. Never reads or returns a key when Local is selected.
+    /// A pasted key wins over the one from the launch environment. Never reads or returns a key when Local, Gemini or the
+    /// Claude plan is selected, and never one company's key for the other.
     func resolvedKey(environment: [String: String]) -> String? {
-        guard provider == .openAI else { return nil }
-        if plan { return connected ? PlanAccess.reference : nil }
-        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty { return typed }
-        let stored = environment[Self.environmentName]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider == .openAI || usesClaudeKey else { return nil }
+        if provider == .openAI, plan { return connected ? PlanAccess.reference : nil }
+        if !typedKey.isEmpty { return typedKey }
+        let stored = environment[usesClaudeKey ? Self.claudeEnvironmentName : Self.environmentName]?.trimmingCharacters(in: .whitespacesAndNewlines)
         return stored?.isEmpty == false ? stored : nil
     }
 
@@ -98,7 +131,14 @@ struct ProviderDraft: Equatable {
         case .antigravity:
             guard !geminiModel.isEmpty else { return .failure(.invalidConfig("Choose a Gemini model first.")) }
             return .success(ProviderConfig(provider: .antigravity, model: geminiModel, coordinates: .thousandths,
-                                           geminiThinking: geminiThinking))
+                                           thinking: geminiThinking))
+        case .claude:
+            if claudeKeyed {
+                guard let apiKey = resolvedKey(environment: environment) else { return .failure(.missingClaudeKey) }
+                return .success(ProviderConfig(provider: .claudeAPI, model: claudeAPIModel, apiKey: apiKey, thinking: claudeAPIEffort))
+            }
+            guard !claudeModel.isEmpty else { return .failure(.invalidConfig("Choose a Claude model first.")) }
+            return .success(ProviderConfig(provider: .claude, model: claudeModel, thinking: claudeEffort))
         case .local:
             guard let port = parsedLocalPort else { return .failure(.invalidLocalPort) }
             let name = localModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,6 +158,15 @@ struct ProviderDraft: Equatable {
 }
 
 extension ProviderDraft {
+    /// Takes the wanted model and effort if the account has them. Otherwise it starts with Sonnet and the lowest effort,
+    /// as the user waits for every reply.
+    mutating func chooseClaude(_ id: String, effort: String, from catalog: ClaudeCatalog) {
+        guard let model = catalog.models.first(where: { $0.id == id }) ?? catalog.models.first(where: { $0.id == "sonnet" })
+                ?? catalog.models.first else { return }
+        claudeModel = model.id
+        claudeEffort = model.efforts.contains(effort) ? effort : model.efforts.first
+    }
+
     /// Settings kept from an earlier launch. Nothing kept, or nothing the OpenAI model takes, starts as a new setup.
     init(provider: String? = nil, model: String?, effort: String?,
          localPort: String? = nil, localModel: String? = nil) {
@@ -133,6 +182,7 @@ extension ProviderDraft {
 enum SetupProblem: Error, Equatable {
     case missingModel
     case missingKey
+    case missingClaudeKey
     case unsupportedEffort
     case invalidLocalPort
     case missingLocalModel
@@ -142,6 +192,7 @@ enum SetupProblem: Error, Equatable {
         switch self {
         case .missingModel: return "Enter an OpenAI model that can read images."
         case .missingKey: return "Paste an OpenAI key, or launch Glance with \(ProviderDraft.environmentName) set."
+        case .missingClaudeKey: return "Paste an Anthropic key, or launch Glance with \(ProviderDraft.claudeEnvironmentName) set."
         case .unsupportedEffort: return "This model does not take that reasoning effort. Choose another one."
         case .invalidLocalPort: return "Enter a port between 1 and 65535 for the local server on 127.0.0.1."
         case .missingLocalModel: return "Enter the model name served by your local server."

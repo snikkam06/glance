@@ -156,7 +156,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             (UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true)
         options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
             UserDefaults.standard.bool(forKey: "adaptiveReasoning")
-        options.liveMode = config.usesSubscription &&
+        options.liveMode = config.offersLiveMode &&
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
         let actWhileSpeaking: @Sendable () -> Bool = {
             config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
@@ -192,7 +192,8 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         let brain = LiveBrain(options: options, key: key, frames: screen, desktop: desktop,
                               sink: sink, gate: gate, log: log, onEvent: callbacks.onEvent,
                               connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil,
-                              agent: { try AgentProcess(instructions: $0) })
+                              agent: { try AgentProcess(provider: config.provider, model: config.model, thinking: config.thinking,
+                                                       instructions: $0) })
         let box = WeakBrain(brain)
         let bridge = LiveBridge(gate: brain.gate, actWhileSpeaking: actWhileSpeaking) { work in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let brain = box.brain { work(brain) } } }

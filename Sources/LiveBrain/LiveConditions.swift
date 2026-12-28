@@ -63,6 +63,22 @@ enum LiveCondition: Equatable {
         }
     }
 
+    /// Whether the user's own words contain the label, as whole words of any language.
+    static func isNamed(_ label: String, in instructions: [String]) -> Bool {
+        func words(_ text: String) -> [String] {
+            var found: [String] = []
+            let text = normalized(text)
+            text.enumerateSubstrings(in: text.startIndex..., options: .byWords) { word, _, _, _ in word.map { found.append($0) } }
+            return found
+        }
+        let label = words(label)
+        guard !label.isEmpty else { return false }
+        return instructions.contains { text in
+            let text = words(text)
+            return text.indices.contains { text[$0...].starts(with: label) }
+        }
+    }
+
     static func normalized(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
@@ -136,7 +152,7 @@ enum LocalRecognition {
     }
 
     static func resolve(_ condition: LiveCondition, frames: LiveFrameSource, desktop: LiveDesktop,
-                        expectedPID: Int32?, geometry: LiveGeometry, earliest: Double?, valid: () -> Bool,
+                        expectedPID: Int32?, geometry: LiveGeometry, earliest: Double?, patience: Double? = nil, valid: () -> Bool,
                         timeout: Double = 1650) async -> Match {
         guard let pid = expectedPID, condition != .invalid, desktop.applicationPID == geometry.applicationPID,
               geometry.applicationPID == nil || geometry.applicationPID == pid else { return .unavailable }
@@ -215,6 +231,8 @@ enum LocalRecognition {
                             return .click(ConditionalClick(label: label, target: element, pixel: pixel, frame: frame, windows: windows))
                         }
                         if points.count > 1 { return .unavailable }
+                        // The input has changed the screen, it has come to rest, and the label is not on it.
+                        if let patience, points.isEmpty, let earliest, frame.capturedAt > earliest, nowMs() - since >= patience { return .unavailable }
                     }
                 }
             }

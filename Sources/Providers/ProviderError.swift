@@ -122,7 +122,7 @@ extension ProviderError {
 extension ProviderError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .missingKey: return "No API key is set for OpenAI."
+        case .missingKey: return "No API key is set."
         case .invalidConfig(let why): return why
         case .unauthorized: return "The provider rejected the API key (401)."
         case .forbidden: return "The API key is not allowed to use this model or endpoint (403)."

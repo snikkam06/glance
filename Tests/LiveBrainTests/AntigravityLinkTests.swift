@@ -26,7 +26,7 @@ import XCTest
     }
 
     private func request(_ words: [String], chain: LiveSocket.Chain? = nil, notes: String? = nil) -> LiveRequest {
-        var options = LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini-helium", coordinates: .thousandths, geminiThinking: "low"))
+        var options = LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini-helium", coordinates: .thousandths, thinking: "low"))
         options.liveMode = true
         var request = LiveRequest(options: options, history: words.map { ["role": "user", "content": $0] }, frame: makeFrame(id: 1), chain: chain)
         request.notes = notes
@@ -311,7 +311,7 @@ import XCTest
 
     private func start(live: Bool = true, previews: Bool = false, _ reply: @escaping FakeAgent.Reply) {
         agent.reply = reply
-        var options = LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini-helium", coordinates: .thousandths, geminiThinking: "low"))
+        var options = LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini-helium", coordinates: .thousandths, thinking: "low"))
         (options.liveMode, options.previews) = (live, previews)
         let (agent, speculation, events) = (agent, self.previews, events)
         brain = LiveBrain(options: options, key: "", frames: frames, desktop: desktop, sink: sink, log: nil, onEvent: { events.add($0) },

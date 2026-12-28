@@ -5,9 +5,13 @@ import SkySteerCore
 
 enum BenchmarkScene: String {
     case simple, correction, ambiguous, moved, sequence, recall
+    /// Several pages at the size of a real capture. See `BenchmarkPage`.
+    case visual, menu, form, browser, long
+    /// Stopped in the middle, then a new task on the same screen.
+    case cancel
 
-    /// Clicks that finish the scene. The picture after the last one shows Complete.
-    var steps: Int { self == .sequence ? Self.order.count : 2 }
+    /// Inputs that finish the scene. The picture after the last one shows Complete.
+    var steps: Int { BenchmarkPage.pages(self).map { $0.count - 1 } ?? (self == .sequence ? Self.order.count : 2) }
     /// The order `sequence` asks for, which is not the one on screen.
     static let order = ["Cedar", "Alpha", "Delta", "Bravo"]
     private static let grid = ["Alpha", "Bravo", "Cedar", "Delta"]
@@ -20,6 +24,12 @@ enum BenchmarkScene: String {
         case .sequence: return "Click Cedar, Alpha, Delta and Bravo in that order, each once. Check for Complete. Use only clicks."
         case .recall: return "Click Next, then select the option that matches the code shown next to Next. Check for Complete."
         case .moved: return "Click Next, then select the option with the larger number. Check for Complete."
+        case .visual: return "Click the green triangle. On the next screen click the largest circle. Check for Complete."
+        case .menu: return "Open the File menu and export as PDF. Check for Complete. Use only the pointer."
+        case .form: return "Name the project Harbor 27 and create it. Check for Complete."
+        case .browser: return "Go to harbor.example in this browser window. Check for Complete."
+        case .long: return "Each screen names the button to press. Press it and go on until Complete is visible."
+        case .cancel: return "Click Next, then wait for me."
         }
     }
 
@@ -27,10 +37,11 @@ enum BenchmarkScene: String {
         if self == .sequence { return frame < steps ? Self.grid : ["Complete"] }
         guard frame == 1 || frame == 3 else { return [BenchmarkScreen.labels[frame]] }
         switch self {
-        case .simple, .sequence: return ["Finish"]
+        case .simple, .sequence, .cancel: return ["Finish"]
         case .correction, .ambiguous: return ["Lake", "Hill"]
         case .recall: return ["4871", "4817"]
         case .moved: return frame == 1 ? ["825", "142"] : ["142", "825"]
+        case .visual, .menu, .form, .browser, .long: return []
         }
     }
 }
@@ -51,9 +62,14 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
     private let images: [LiveFrame]
     let scene: BenchmarkScene
     private var moveAt: Double?
+    /// Nil for the older scenes, which are drawn from their labels.
+    let pages: [BenchmarkPage]?
+    private var typed = ""
+    var bounds: CGRect { pages == nil ? Self.bounds : BenchmarkPage.bounds }
     private var clarified = false
     init(scene: BenchmarkScene = .simple) {
         self.scene = scene
+        pages = BenchmarkPage.pages(scene)
         images = (0...(scene == .moved ? 3 : scene.steps)).map { Self.render($0, scene: scene) }
     }
     func scheduleMove() {
@@ -71,6 +87,8 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
         return labels.enumerated().map { ($1, rect(labels.count == 1 ? frame : $0)) }
     }
     var result: (step: Int, errors: Int) { lock.withLock { (posts.count, wrong) } }
+    /// Of a text that arrives in pieces, what is there so far.
+    var pending: String { lock.withLock { typed } }
     var firstInput: Double? { lock.withLock { posts.first } }
     var inputs: [Double] { lock.withLock { posts } }
     private func tick(_ time: Double) -> Int { Int((time - start) / Self.interval) }
@@ -92,6 +110,21 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
     func perform(_ action: InputAction) throws {
         try lock.withLock {
             let now = nowMs(), step = posts.count
+            if let pages {
+                // A control can be used only once it has been drawn. Keys go to whatever has the keyboard, as on a Mac.
+                let isDrawn: Bool
+                if case .click(let point, _) = action { isDrawn = pages[visible(at: now)].item(at: point) != nil } else { isDrawn = true }
+                guard step < scene.steps, isDrawn, let next = pages[step].accepts(action, typed: typed) else {
+                    wrong += 1
+                    throw Rejection.invalid
+                }
+                typed = next.typed
+                if next.moves {
+                    typed = ""
+                    posts.append(now)
+                }
+                return
+            }
             if scene == .sequence {
                 guard step < scene.steps, case .click(let p, 1) = action,
                       Self.buttons(scene, 0).first(where: { $0.0 == BenchmarkScene.order[step] })?.1.contains(p) == true else {
@@ -101,7 +134,7 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
                 posts.append(now)
                 return
             }
-            let allowed = step == 0 || scene == .simple || scene == .recall || (scene == .moved ? moved(now) : clarified)
+            let allowed = step == 0 || scene == .simple || scene == .cancel || scene == .recall || (scene == .moved ? moved(now) : clarified)
             guard allowed, step < 2, visible(at: now) == step, case .click(let p, 1) = action, Self.rect(step).contains(p) else {
                 wrong += 1
                 throw Rejection.invalid
@@ -111,6 +144,7 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
     }
 
     static func render(_ index: Int, scene: BenchmarkScene = .simple) -> LiveFrame {
+        let page = BenchmarkPage.pages(scene)?[index], bounds = page == nil ? Self.bounds : BenchmarkPage.bounds
         let width = Int(bounds.width), height = Int(bounds.height)
         let color = CGColorSpace(name: CGColorSpace.sRGB)!
         let layout = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -125,7 +159,8 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
             ctx.textPosition = CGPoint(x: 560, y: 288)
             CTLineDraw(code, ctx)
         }
-        for (label, place) in buttons(scene, index) {
+        page?.draw(in: ctx)
+        for (label, place) in page == nil ? buttons(scene, index) : [] {
             // The context counts from the bottom, the screen from the top.
             let button = CGRect(x: place.minX, y: bounds.height - place.maxY, width: place.width, height: place.height)
             let isDone = scene == .sequence ? index == scene.steps || BenchmarkScene.order.prefix(index).contains(label) : index == 2
@@ -149,9 +184,24 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
 
 @MainActor final class BenchmarkDesktop: LiveDesktop {
     let screen: BenchmarkScreen
+    private let controls = Dictionary(uniqueKeysWithValues: ["AXButton", "AXMenuItem", "AXTextField"].map { ($0, NSMutableDictionary()) })
     let buttons = (0...3).map { _ in ElementRef(pid: 42, role: "AXButton", object: NSObject()) }
     init(_ screen: BenchmarkScreen) { self.screen = screen }
+    /// The page the app itself is on, which can be ahead of the picture.
+    private var page: BenchmarkPage? { screen.pages.map { $0[min(screen.result.step, $0.count - 1)] } }
+    /// The same control is the same element on every page.
+    private func element(_ item: BenchmarkPage.Item) -> ElementRef? {
+        guard let role = item.role, let known = controls[role] else { return nil }
+        let object = known[item.label] as? NSObject ?? NSObject()
+        known[item.label] = object
+        return ElementRef(pid: 42, role: role, object: object)
+    }
+    private var field: BenchmarkPage.Item? { page.flatMap { page in page.items.first { $0.look == .field && $0.label == page.focused } } }
     func target(at point: CGPoint) -> LiveTarget {
+        if let page {
+            guard let item = page.item(at: point), let element = element(item) else { return LiveTarget(pid: 42) }
+            return LiveTarget(label: item.label, isPassword: false, pid: 42, element: element)
+        }
         guard let frame = screen.latest?.id, frame != screen.scene.steps else { return LiveTarget() }
         if screen.scene == .sequence {
             guard let slot = BenchmarkScreen.buttons(.sequence, frame).firstIndex(where: { $0.1.contains(point) }) else { return LiveTarget() }
@@ -164,17 +214,22 @@ final class BenchmarkScreen: LiveFrameSource, InputSink, @unchecked Sendable {
         return LiveTarget()
     }
     func locations(of label: String, in frame: LiveFrame) async -> [CGPoint] { await LocalRecognition.find(label, in: frame) }
-    func focus() -> LiveTarget { LiveTarget(isPassword: false, pid: 42) }
-    func focusedElement() -> ElementRef? { nil }
-    func display() -> CGRect { BenchmarkScreen.bounds }
-    func frontApp() -> (pid: Int32, bundleID: String?)? { (42, "org.example.benchmark") }
-    func bundleID(pid: Int32) -> String? { "org.example.benchmark" }
+    func focus() -> LiveTarget { LiveTarget(label: field?.label ?? "", isPassword: false, pid: 42, element: focusedElement()) }
+    func focusedElement() -> ElementRef? { field.flatMap(element) }
+    func display() -> CGRect { screen.bounds }
+    private var app: String { screen.scene == .browser ? "com.apple.Safari" : "org.example.benchmark" }
+    func frontApp() -> (pid: Int32, bundleID: String?)? { (42, app) }
+    func bundleID(pid: Int32) -> String? { app }
     func windows() -> [WindowStamp] { [WindowStamp(id: 1, pid: 42, bounds: display(), isOwn: false)] }
     var ownsKeyboard: Bool { false }
     var secureInput: Bool { false }
-    func text(of field: ElementRef) -> String? { nil }
-    func apps() -> [String] { [] }
-    func openApp(_ name: String, commit: (() -> Void) throws -> Void) async throws { throw Rejection.invalid }
+    func text(of field: ElementRef) -> String? { field == focusedElement() ? page.map { $0.value + screen.pending } : nil }
+    func apps() -> [String] { screen.scene == .browser ? ["Safari"] : [] }
+    /// Safari is in front already. No other app is there.
+    func openApp(_ name: String, commit: (() -> Void) throws -> Void) async throws {
+        guard screen.scene == .browser, name.lowercased() == "safari" else { throw Rejection.invalid }
+        try commit {}
+    }
 }
 
 extension PlanSocketCheck {

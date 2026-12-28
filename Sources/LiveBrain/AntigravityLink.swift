@@ -494,13 +494,16 @@ final class AntigravityLink: LiveTransport, @unchecked Sendable {
 /// which has none, only once the server says that the turn ended normally.
 struct AgentReply {
     private static let maxBytes = 65_536
+    let service: String, failure: ProviderError
     private var assembler = LiveLineAssembler(), bytes = 0, message: String?
     private(set) var hasOutput = false, lines = 0, messages: Set<String> = []
+
+    init(service: String = "Gemini", failure: ProviderError = Antigravity.failure) { (self.service, self.failure) = (service, failure) }
 
     mutating func take(_ text: String, message next: String?, onLine: (String) -> Void) throws {
         if hasOutput, next != message {
             // The rest of a line never comes from another message: half a command must not be completed by accident.
-            guard assembler.flush().isEmpty else { throw Antigravity.failure }
+            guard assembler.flush().isEmpty else { throw failure }
         }
         message = next
         if let next { messages.insert(next) }
@@ -513,10 +516,10 @@ struct AgentReply {
     mutating func finish(_ reason: String?, onLine: (String) -> Void) throws {
         switch reason {
         case "end_turn": hand(assembler.flush(), onLine)
-        case "refusal": throw ProviderError.refused("Gemini declined this request.")
+        case "refusal": throw ProviderError.refused("\(service) declined this request.")
         case "max_tokens", "max_turn_requests": throw ProviderError.invalidResponse("The reply was cut off.")
         case "cancelled": throw ProviderError.streamEnded
-        default: throw Antigravity.failure
+        default: throw failure
         }
     }
 

@@ -12,7 +12,7 @@ public struct LiveOptions: Sendable {
     public var effort = "low"
     public var tier = "fast"
     public var coordinates: CoordinateSpace = .standard
-    var geminiThinking: String?
+    var thinking: String?
     /// Act while speaking is on, so the connection for previews is opened ahead of the first one.
     public var previews = false
     /// Whether the next request of a task goes on in the same Gemini conversation. Off, because Antigravity often takes
@@ -25,6 +25,13 @@ public struct LiveOptions: Sendable {
         get { customBaseURL ?? provider.baseURLString }
         set { customBaseURL = newValue }
     }
+    /// How long the new screen may stand still without a named button before the check for it gives up. Nil waits for as
+    /// long as the check may take. Claude often names a button it only expects, and looking again takes it half a second.
+    var labelPatience: Double? { isClaude ? 300 : nil }
+    /// Whether a button queued behind other input has to be one the user named. Every model is told so, but Claude guesses,
+    /// and a guess that happens to be on the next screen would be clicked.
+    var queuesNamedLabelsOnly: Bool { isClaude }
+    private var isClaude: Bool { provider == .claude || provider == .claudeAPI }
     /// Wait after the last input before taking the next frame.
     public var settle = 120.0
     /// How many requests one task may take. Nil, the default for OpenAI, is no limit.
@@ -56,7 +63,7 @@ public struct LiveOptions: Sendable {
         effort = config.effort.rawValue
         tier = config.wireTier
         coordinates = config.coordinates
-        geminiThinking = config.geminiThinking
+        thinking = config.thinking
         let p = LiveProfile.forProvider(config.provider, coordinates: config.coordinates)
         maxTurns = p.defaultMaxTurns
         maxCommandsPerTurn = p.maxCommandsPerTurn

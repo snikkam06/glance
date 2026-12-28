@@ -1,6 +1,6 @@
 # Live Mode
 
-In Settings, choose **ChatGPT** for billing or select [**Gemini**](setup.md#use-gemini-through-antigravity), and leave **Live Mode** on. Start Now enables real control. To switch to standard timing, end Execute, turn Live Mode off and start a new session. **Act while speaking** is a separate switch for early navigation and read-only previews. Turn that off if you want to finish speaking before anything starts.
+In Settings, choose **ChatGPT** for billing or select [**Gemini**](setup.md#use-gemini-through-antigravity) or [**Claude**](setup.md#use-claude-through-claude-code) with its plan or [an API key](setup.md#use-claude-with-an-api-key), and leave **Live Mode** on. Start Now enables real control. To switch to standard timing, end Execute, turn Live Mode off and start a new session. **Act while speaking** is a separate switch for early navigation and read-only previews. Turn that off if you want to finish speaking before anything starts.
 
 ## What runs on your Mac
 
@@ -35,11 +35,11 @@ Similar navigation on similar screens prompts a change of strategy. Adaptive rea
 
 ## What leaves the Mac
 
-Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account, or to Google through the Antigravity CLI when you select Gemini. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
+Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account, to Google through the Antigravity CLI when you select Gemini, or to Anthropic when you select Claude, through Claude Code with a plan and directly with an API key. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
 
-Act while speaking can use up to two preview updates per utterance. With ChatGPT, an updated transcript can steer an in-flight preview while the same screen is still visible. With Gemini, it replaces the preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
+Act while speaking can use up to two preview updates per utterance. With ChatGPT, an updated transcript can steer an in-flight preview while the same screen is still visible. With Gemini and Claude, it replaces the preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
 
-With ChatGPT, the app reuses the command WebSocket and falls back to the same account over HTTPS when needed. With Gemini, it keeps one Antigravity process and restarts it when needed. Requests and previews consume subscription usage. An optional local session recording can include task content. See [Privacy and safety](privacy-and-safety.md).
+With ChatGPT, the app reuses the command WebSocket and falls back to the same account over HTTPS when needed. With Gemini, it keeps one Antigravity process and restarts it when needed. With a Claude plan, it keeps one Claude Code process per task and one in reserve. With a Claude key, each HTTPS request repeats the conversation so far. Requests and previews consume subscription usage, or are billed to the key. An optional local session recording can include task content. See [Privacy and safety](privacy-and-safety.md).
 
 ## Adaptive reasoning
 
@@ -77,7 +77,7 @@ OVC_BENCH_LIVE=1 swift test --filter HarnessBenchmarkTests
 OVC_BENCH_LIVE=1 OVC_BENCH_ADAPTIVE=1 swift test --filter HarnessBenchmarkTests
 swift test --filter AdaptiveWorkTests
 swift test --filter LiveModeTests
-swift test --filter "Antigravity|BenchmarkScene"
+swift test --filter "Antigravity|Claude|BenchmarkScene"
 ```
 
 The latency benchmark simulates a 30 Hz screen with 0, 2, 10 or 24 loading frames. A scripted model responds after 180 ms, with another 100 ms between the first click and the named click. Compare median time to first input and completion in milliseconds, request counts, linked requests, images sent and wrong clicks. The fake server gives no speed advantage for a cache hit. This measures local scheduling and request volume. It cannot predict model accuracy or how often a real model will choose to batch.
@@ -180,7 +180,7 @@ All 24 trials completed successfully. All 88 reported tiers matched Standard. Ei
 
 ### Comparing providers
 
-Run the signed executable with `--benchmark-provider` and one of `gemini-before`, `gemini`, `gemini-continued` or `chatgpt`, optionally followed by a number of rounds and one scene (`simple`, `sequence`, `moved`, `correction` or `recall`). This uses the model and level chosen in Settings and consumes the plan of that provider. `gemini-before` runs Gemini the way it worked before it had a lasting connection: a process, a buffered reply and one command for every request. `gemini-continued` keeps every request of a task in one conversation.
+Run the signed executable with `--benchmark-provider` and one of `gemini-before`, `gemini`, `gemini-continued`, `claude`, `claude-api` or `chatgpt`, optionally followed by a number of rounds and one scene (`simple`, `sequence`, `moved`, `correction`, `recall`, `visual`, `menu`, `form`, `browser`, `cancel` or `long`). This uses the model and level chosen in Settings, unless `--model`, `--effort` or `--speed` names others for this run, and consumes the plan of that provider. Each trial line lists, for every request, when it was accepted, when thinking, output, the first command and the first input came, how many commands ran, and the input, cached, thinking and output tokens. The summary gives median, 90th and 95th percentile. `claude-api` is billed to the saved Anthropic key. `--record` and a folder keep the drawn screens and the replies to them, never anything of the desktop. `gemini-before` runs Gemini the way it worked before it had a lasting connection: a process, a buffered reply and one command for every request. `gemini-continued` keeps every request of a task in one conversation.
 
 Each round runs one task given the moment the session starts (cold) and five given when the connection is ready (warm): two buttons in a row, four buttons in a given order, a choice whose options swap while the model thinks, a spoken correction in the middle of a task, and a code that is only on the first screen and needed on the second. The app's own loop, target checks and input gate run them on a screen drawn in memory. The report has the median and 95th percentile of first output, first command, first input, time between inputs, recovery from a correction and total time, with successes and wrong clicks. With few trials the 95th percentile is simply the slowest. `swift test --filter BenchmarkSceneTests` runs the same comparison offline with a made-up server.
 

@@ -91,10 +91,11 @@ extension [Permission: Bool] {
 
     /// The Keychain, in memory.
     var keychain: String?
+    var claudeKeychain: String?
     private(set) var keyReads = 0
-    func savedKey() -> String? { keyReads += 1; return keychain }
-    func saveKey(_ key: String) { keychain = key }
-    func deleteKey() { keychain = nil }
+    func savedKey(for provider: ProviderChoice) -> String? { keyReads += 1; return provider == .claude ? claudeKeychain : keychain }
+    func saveKey(_ key: String, for provider: ProviderChoice) { if provider == .claude { claudeKeychain = key } else { keychain = key } }
+    func deleteKey(for provider: ProviderChoice) { if provider == .claude { claudeKeychain = nil } else { keychain = nil } }
 
     var isHoldingLive: Bool { pending != nil }
 

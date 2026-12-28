@@ -112,6 +112,68 @@ import SkySteerCore
         guard case .ready = match else { return XCTFail("The confirmed label should be observed") }
     }
 
+    func testOnlyWholeWordsOfTheUserNameALabel() {
+        for (label, words) in [("Details", "Click Next and then details."), ("Save As", "choose “Save as” now"), ("設定", "設定を開いて"), ("Select All…", "select all")] {
+            XCTAssertTrue(LiveCondition.isNamed(label, in: ["First", words]), label)
+        }
+        for (label, words) in [("OK", "Open the book"), ("Rowan", "Press what each screen names"), ("Save As", "save it as is"), ("…", "go on…"), ("Next", "")] {
+            XCTAssertFalse(LiveCondition.isNamed(label, in: [words]), label)
+        }
+    }
+
+    /// The button is on the next screen, so only the user's words can tell a guess from a request.
+    func testClaudeCannotQueueAButtonTheUserDidNotName() async {
+        func sent(_ provider: ModelProvider, _ words: String, _ reply: [String]) async -> Int {
+            let sink = RecordingSink(), replies = Replies([reply, ["done"]])
+            var options = LiveOptions(config: ProviderConfig(provider: provider, model: "m", thinking: "low"))
+            options.liveMode = true
+            desktop.matches = [point]
+            let brain = LiveBrain(options: options, key: "test-key", frames: FakeFrames(makeFrame(id: 1, signature: calm)), desktop: desktop,
+                                  sink: sink, log: nil, onEvent: { _ in }, reader: { _, _, _, line in replies.next().forEach(line) })
+            brain.start()
+            brain.submit(words)
+            _ = await waitUntil { brain.isTaskOpen }
+            await finish(brain)
+            return sink.actions.count
+        }
+        let queued = ["click 100 60", "click_label Open"]
+        let guessed = await sent(.claudeAPI, "Go on until it is finished", queued), plan = await sent(.claude, "Go on until it is finished", queued)
+        XCTAssertEqual([guessed, plan], [1, 1])
+        let named = await sent(.claudeAPI, "Click Next and then Open", queued)
+        XCTAssertEqual(named, 2)
+        let visible = await sent(.claudeAPI, "Go on until it is finished", ["click_label Open"])
+        XCTAssertEqual(visible, 1, "it was chosen from the screen, not guessed")
+        let others = await sent(.openAI, "Go on until it is finished", queued)
+        XCTAssertEqual(others, 2, "ChatGPT keeps its behavior")
+    }
+
+    private final class Replies: @unchecked Sendable {
+        private let lock = NSLock()
+        private var left: [[String]]
+        init(_ replies: [[String]]) { left = replies }
+        func next() -> [String] { lock.withLock { left.isEmpty ? ["done"] : left.removeFirst() } }
+    }
+
+    /// A guessed label costs a moment, not the whole check. A screen that has not answered the input yet gets all of it.
+    func testAMissingLabelIsGivenUpOnlyOnceTheNewScreenHasSettled() async {
+        func time(_ capturedAt: Double, patience: Double?) async -> Double {
+            let made = makeFrame(id: 2, signature: calm), began = nowMs()
+            let frame = LiveFrame(id: 2, jpeg: made.jpeg, geometry: made.geometry, capturedAt: capturedAt, signature: made.signature,
+                                  pixels: made.pixels, width: made.width, height: made.height)
+            let match = await LiveBrain.resolve(.click("Open"), frames: FakeFrames(frame), desktop: desktop, expectedPID: 42, geometry: frame.geometry,
+                                                earliest: began, patience: patience, valid: { true }, timeout: 700)
+            if case .unavailable = match {} else { XCTFail("nothing may be clicked") }
+            return nowMs() - began
+        }
+        let settled = await time(nowMs() + 5, patience: 150)
+        XCTAssertGreaterThanOrEqual(settled, 150)
+        XCTAssertLessThan(settled, 500)
+        let unanswered = await time(nowMs() - 50, patience: 150), patient = await time(nowMs() + 5, patience: nil)
+        XCTAssertGreaterThanOrEqual(min(unanswered, patient), 690)
+        XCTAssertNil(LiveOptions().labelPatience, "ChatGPT keeps its timing")
+        XCTAssertNil(LiveOptions(config: ProviderConfig(provider: .antigravity, model: "gemini")).labelPatience)
+    }
+
     func testOnlyConfirmedTimeOnANewCaptureCountsAsAlreadySettled() {
         let frame = makeFrame(id: 100, signature: calm)
         XCTAssertFalse(frame.held(for: 35, checkedAt: 100, after: nil), "A stalled capture has no later check")

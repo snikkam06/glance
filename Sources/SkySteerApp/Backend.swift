@@ -125,9 +125,9 @@ struct LiveCallbacks {
     func prime(_ config: ProviderConfig)
     func makeLive(_ request: LiveRequest, callbacks: LiveCallbacks) async throws -> LiveRun
     /// The key saved after an earlier Check Model, if any.
-    func savedKey() -> String?
-    func saveKey(_ key: String)
-    func deleteKey()
+    func savedKey(for provider: ProviderChoice) -> String?
+    func saveKey(_ key: String, for provider: ProviderChoice)
+    func deleteKey(for provider: ProviderChoice)
 }
 
 /// Every warm-up image the app sends goes through here. Each one costs money, so checking the model, starting a
@@ -224,9 +224,10 @@ enum WarmUp {
 
     func isRefused(_ permission: Permission) -> Bool { permission == .microphone && Permissions.isMicrophoneRefused }
 
-    func savedKey() -> String? { KeyStore.load() }
-    func saveKey(_ key: String) { KeyStore.save(key) }
-    func deleteKey() { KeyStore.delete() }
+    func savedKey(for provider: ProviderChoice) -> String? { store(provider).load() }
+    func saveKey(_ key: String, for provider: ProviderChoice) { store(provider).save(key) }
+    func deleteKey(for provider: ProviderChoice) { store(provider).delete() }
+    private func store(_ provider: ProviderChoice) -> CredentialStore.Type { provider == .claude ? ClaudeKeyStore.self : KeyStore.self }
 
     func openSettings(for permission: Permission) {
         NSWorkspace.shared.open(Permissions.settingsURL(for: permission.access))
@@ -237,7 +238,7 @@ enum WarmUp {
         case .responses:
             try await ProviderFactory.checkVision(config)
             return .pixels
-        case .chatCompletions, .acp:
+        case .chatCompletions, .acp, .claudeCode, .messages:
             return try await LiveBrain.checkVision(config: config)
         }
     }

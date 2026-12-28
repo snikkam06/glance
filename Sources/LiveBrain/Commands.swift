@@ -543,6 +543,9 @@ public struct LiveProfile: Sendable, Equatable {
         sendsTaskLog: false
     )
 
+    /// The same as OpenAI: Claude points in pixels of the picture it was given.
+    public static let claude = openAI
+
     public static let localCommands: Set<String> = [
         "click", "key", "type", "wait", "done", "finish", "ask_user", "cancel_current_task",
     ]
@@ -565,6 +568,7 @@ public struct LiveProfile: Sendable, Equatable {
         switch provider {
         case .openAI: return .openAI
         case .antigravity: return .antigravity
+        case .claude, .claudeAPI: return .claude
         case .local: return .local(coordinates: coordinates)
         }
     }

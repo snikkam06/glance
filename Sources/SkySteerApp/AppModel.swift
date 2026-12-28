@@ -125,7 +125,11 @@ import SkySteerCore
         if let value = UserDefaults.standard.string(forKey: "requestedSpeed"), let speed = ServiceSpeed(rawValue: value) {
             draft.speed = speed
         }
-        guard UserDefaults.standard.string(forKey:"billing") != "key" else { return loadSavedKey() }
+        let defaults = UserDefaults.standard
+        if let id = defaults.string(forKey: "claudeAPIModel"), ClaudeModel.offered.contains(where: { $0.id == id }) { draft.claudeAPIModel = id }
+        if let effort = defaults.string(forKey: "claudeAPIEffort"), ClaudeModel.efforts.contains(effort) { draft.claudeAPIEffort = effort }
+        if defaults.string(forKey: "claudeBilling") == "key" { draft.claudeKeyed = true }
+        guard defaults.string(forKey:"billing") != "key" else { return loadSavedKey() }
         draft.plan = true
         guard draft.provider == .openAI else { return }
         if backend.savedEffort == nil && draft.model == OpenAIModel.terra.id { draft.effort = .noReasoning }
@@ -141,6 +145,12 @@ import SkySteerCore
         disconnectPlan(forget:false)
         draft.plan = selected
         if selected { restoreAccess() } else { loadSavedKey() }
+    }
+
+    /// Between the Claude plan and an Anthropic key. Nothing but the user's own choice gets here.
+    func useClaudeKey(_ selected: Bool) {
+        UserDefaults.standard.set(selected ? "key" : "plan", forKey: "claudeBilling")
+        if draft.claudeKeyed != selected { draft.claudeKeyed = selected }
     }
 
     func disconnectPlan(forget: Bool = true) {
@@ -211,8 +221,12 @@ import SkySteerCore
     }
 
     func loadSavedKey() {
+        if draft.usesClaudeKey {
+            if draft.claudeKey.isEmpty, let saved = backend.savedKey(for: .claude) { draft.claudeKey = saved }
+            return
+        }
         guard !draft.plan else { return }
-        guard draft.provider == .openAI, draft.key.isEmpty, let saved = backend.savedKey() else { return }
+        guard draft.provider == .openAI, draft.key.isEmpty, let saved = backend.savedKey(for: .openAI) else { return }
         draft.key = saved
     }
 
@@ -289,6 +303,7 @@ import SkySteerCore
         if old.provider != .openAI && draft.provider == .openAI {
             if draft.plan && !draft.connected { restoreAccess() } else { loadSavedKey() }
         }
+        if draft.usesClaudeKey && !old.usesClaudeKey { loadSavedKey() }
     }
 
     /// Changing the effort would throw away a check or a start that is under way, which may have cost money already.
@@ -336,11 +351,9 @@ import SkySteerCore
                     detectedLocalCoordinates = detected
                     backend.savedLocalCoordinates = detected.rawValue
                 }
-                // Only a pasted OpenAI key that works is kept; one from the launch environment stays there.
-                if config.provider.requiresKey && !draft.plan {
-                    let typed = draft.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !typed.isEmpty, typed == config.apiKey { backend.saveKey(typed) }
-                }
+                // Only a pasted key that works is kept; one from the launch environment stays there.
+                let typed = draft.typedKey
+                if config.provider.requiresKey, !typed.isEmpty, typed == config.apiKey { backend.saveKey(typed, for: draft.provider) }
                 if config.provider.supportsWarmUp, current == generation { backend.prime(config) }
             } else {
                 if config.provider.isLocal {
@@ -561,7 +574,7 @@ import SkySteerCore
             notice = Self.localVoiceNotice
             return
         }
-        guard let key = draft.provider == .antigravity ? "" : draft.resolvedKey(environment: backend.environment) else {
+        guard let key = draft.provider.usesAgentCLI ? "" : draft.resolvedKey(environment: backend.environment) else {
             notice = "Connect your model first. You can still type."
             return
         }
@@ -696,10 +709,14 @@ import SkySteerCore
     /// What went wrong with the last hold. How to talk is on the microphone button.
     var talkHint: String? { unheard && !talking ? "No words heard. Try again." : nil }
 
-    /// The only way a saved key is removed.
+    /// The only way a saved key is removed. The other company's key stays.
     func forgetKey() {
+        if draft.usesClaudeKey {
+            draft.claudeKey = ""
+            return backend.deleteKey(for: .claude)
+        }
         draft.key = ""
-        backend.deleteKey()
+        backend.deleteKey(for: .openAI)
     }
 
     // MARK: Callbacks

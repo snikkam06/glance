@@ -4,6 +4,8 @@ import Security
 /// The pasted OpenAI key in the login Keychain, so it outlives a restart. Readable only while the Mac is unlocked and
 /// never synced to other devices. Only Forget Key removes it. Never logged.
 enum KeyStore: CredentialStore { static let account = "OpenAI API key" }
+/// The same for a pasted Anthropic key.
+enum ClaudeKeyStore: CredentialStore { static let account = "Anthropic API key" }
 enum PlanStore: CredentialStore { static let account = "ChatGPT subscription" }
 
 protocol CredentialStore { static var account: String { get } }

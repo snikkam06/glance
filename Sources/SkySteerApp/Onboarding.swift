@@ -167,11 +167,20 @@ struct ConnectView: View {
                                 Text("API key").tag(false)
                             }
                             .labelsHidden().pickerStyle(.segmented).frame(width: 148).disabled(model.accountBusy)
+                        } else if model.draft.provider == .claude {
+                            Picker("Billing", selection: Binding(get: { model.draft.claudeKeyed }, set: model.useClaudeKey)) {
+                                Text("Plan").tag(false)
+                                Text("API key").tag(true)
+                            }
+                            .labelsHidden().pickerStyle(.segmented).frame(width: 148)
                         }
                     }
                     switch model.draft.provider {
                     case .openAI: openAIFields
                     case .local: localFields
+                    case .claude:
+                        if model.draft.claudeKeyed { ClaudeKeyFields(model: model, check: checkButton) }
+                        else { ClaudeFields(model: model, check: checkButton) }
                     case .antigravity:
                         geminiFields
                         if case .failed(let problem) = model.vision {
@@ -368,6 +377,12 @@ struct ConnectView: View {
             let name = gemini?.models.first { $0.id == model.draft.geminiModel }?.name ?? model.draft.geminiModel
             let level = gemini?.levels.first { $0.id == model.draft.geminiThinking }?.name ?? model.draft.geminiThinking
             return [name, level].compactMap { $0 }.joined(separator: " · ")
+        case .claude:
+            if model.draft.claudeKeyed {
+                let id = model.draft.claudeAPIModel
+                return "\(ClaudeModel.offered.first { $0.id == id }?.name ?? id) · \(model.draft.claudeAPIEffort.capitalized) · API key"
+            }
+            return [model.draft.claudeModel.capitalized, model.draft.claudeEffort?.capitalized].compactMap { $0 }.joined(separator: " · ")
         case .local:
             let name = model.draft.localModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Local · \(name.isEmpty ? model.draft.destinationAddress : name)"
@@ -398,7 +413,7 @@ struct ConnectView: View {
             .disabled(model.vision == .checking)
             .accessibilityHint(model.draft.provider == .openAI
                                ? "Sends a synthetic test image to OpenAI, never your screen."
-                               : model.draft.provider == .antigravity ? "Sends a synthetic test image to Google."
+                               : model.draft.provider.usesAgentCLI ? "Sends a synthetic test image to \(model.draft.provider.company), never your screen."
                                : "Sends a synthetic test image to http://\(model.draft.destinationAddress), never your screen.")
     }
 
@@ -448,6 +463,11 @@ struct ConnectView: View {
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go to \(ProviderDraft.host), billed to your key."
         case .antigravity:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Google and may be saved in Antigravity history."
+        case .claude:
+            if model.draft.claudeKeyed {
+                return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to \(model.draft.destinationAddress), billed to your key."
+            }
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Anthropic through Claude Code, using your Claude plan."
         case .local:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go directly to http://\(model.draft.destinationAddress) on this Mac."
         }
@@ -563,7 +583,7 @@ struct PreferencesCard: View {
                     Text("Shares partial text and screens").font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
-                .help("Start navigation early. \(model.draft.provider == .antigravity ? "Google" : "OpenAI") can receive partial text and screen images. Audio stays on this Mac.")
+                .help("Start navigation early. \(model.draft.provider.company) can receive partial text and screen images. Audio stays on this Mac.")
                 if model.draft.offersLiveMode {
                     Divider()
                     HStack {
@@ -702,7 +722,7 @@ private struct SettingsSection<Content: View>: View {
     }
 }
 
-private struct FieldFrame: ViewModifier {
+struct FieldFrame: ViewModifier {
     let isFocused: Bool
 
     func body(content: Content) -> some View {
