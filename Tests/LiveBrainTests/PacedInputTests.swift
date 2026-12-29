@@ -3,8 +3,8 @@ import XCTest
 import SkySteerCore
 @testable import LiveBrain
 
-/// Outlier compatibility makes synthetic typing and pointer input look human to page scripts.
-@MainActor final class OutlierCompatibilityTests: XCTestCase {
+/// Paced input gives synthetic typing and pointer input a natural rhythm.
+@MainActor final class PacedInputTests: XCTestCase {
     func testTakeoverDrainsPressAndLateReleaseCannotAffectNextPress() throws {
         final class Sink: PreparedInputSink, @unchecked Sendable {
             var releases = 0

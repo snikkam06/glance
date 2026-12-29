@@ -260,7 +260,7 @@ enum SkySteerMain {
     }
 
     private func show(_ id: String, title: String, _ view: some View) {
-        // With Outlier-style input or screen-capture hiding on, opening Settings or History during
+        // With natural input timing or screen-capture hiding on, opening Settings or History during
         // a session must not steal focus from the task page. The window still comes forward for an explicit click.
         let preserveTaskFocus = (CompatibilitySettings.humanizesInput || CompatibilitySettings.hidesFromScreenCapture)
             && model.mode == .live

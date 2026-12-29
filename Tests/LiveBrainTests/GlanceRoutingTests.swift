@@ -4,12 +4,16 @@ import XCTest
 @testable import LiveBrain
 
 @MainActor final class GlanceRoutingTests: XCTestCase {
-    private final class Sink: PreparedInputSink, @unchecked Sendable {
+    private final class Sink: SystemPointerSink, @unchecked Sendable {
         let applicationPID: Int32?
         var focus: ApplicationFocus?
         @MainActor func prepareFocus() throws -> ApplicationFocus? { focus }
         init(_ applicationPID: Int32? = nil) { self.applicationPID = applicationPID }
         private let lock = NSLock()
+        var pointerLocation: CGPoint?
+        private var positions: [CGPoint] = []
+        var path: [CGPoint] { lock.withLock { positions } }
+        func positionPointer(at point: CGPoint) throws { lock.withLock { positions.append(point) } }
         private var sent: [PointerDestination?] = []
         private var recorded: [InputAction] = []
         var actions: [InputAction] { lock.withLock { recorded } }
@@ -509,6 +513,104 @@ import XCTest
         XCTAssertFalse(stale.ran)
         XCTAssertEqual(sink.destinations.count, 2)
         XCTAssertEqual(capsule.actions.count, 2)
+    }
+
+    func testPointerSpeedChangesDurationWithoutChangingTheCurve() throws {
+        let display = CGRect(x: 0, y: 0, width: 200, height: 120)
+        func path(_ speed: Double) throws -> PointerGlide {
+            try XCTUnwrap(PointerGlide(from: .zero, to: CGPoint(x: 100, y: 0), display: display,
+                                       speed: speed, bend: 0.2))
+        }
+        let normal = try path(CompatibilitySettings.defaultPointerSpeed)
+        XCTAssertEqual(normal.durationMs, 77)
+        XCTAssertEqual(try path(.nan).durationMs, normal.durationMs)
+        XCTAssertEqual(try path(0).durationMs, 770)
+        XCTAssertEqual(try path(10).durationMs, 770)
+        XCTAssertEqual(try path(50).durationMs, 154)
+        XCTAssertEqual(try path(999).durationMs, 38.5)
+        XCTAssertEqual(try path(150).point(at: 0.5), normal.point(at: 0.5))
+    }
+
+    func testPointerSpeedIsReadPerGlideWithNoWallClockDelay() async throws {
+        let sink = Sink(), gate = LiveGate(), desktop = FakeDesktop(), frame = makeFrame(id: 1)
+        let reads = Counter()
+        sink.pointerLocation = CGPoint(x: 10, y: 40)
+        let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame),
+                                humanizeInput: true, pointerSpeed: { reads.next() == 1 ? 10 : 200 },
+                                typingDelayScale: 0)
+        let context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList, front: 42)
+        for (line, ticks) in [("click 110 40", 97), ("click 110 40 right", 5)] {
+            let before = sink.path.count
+            let outcome = await executor.perform(try Step(line: line), context)
+            XCTAssertTrue(outcome.ran)
+            XCTAssertEqual(sink.path.count - before, ticks)
+            XCTAssertEqual(sink.path.last, CGPoint(x: 110, y: 40))
+        }
+        XCTAssertEqual(reads.count, 2)
+        XCTAssertEqual(sink.actions.count, 2)
+    }
+
+    func testPointerGlideBendsBothWaysAndStaysOnScreen() throws {
+        let display = CGRect(x: 0, y: 0, width: 200, height: 120)
+        let start = CGPoint(x: 10, y: 60), end = CGPoint(x: 190, y: 60)
+        XCTAssertNil(PointerGlide(from: start, to: start, display: display))
+        for bend: CGFloat in [-0.2, 0.2] {
+            let path = try XCTUnwrap(PointerGlide(from: start, to: end, display: display, bend: bend))
+            XCTAssertEqual(path.point(at: 0), start)
+            XCTAssertEqual(path.point(at: 1), end)
+            XCTAssertEqual(path.point(at: 0.5).y, 60 + 90 * bend, accuracy: 0.001)
+            let edge = try XCTUnwrap(PointerGlide(from: .zero, to: CGPoint(x: 180, y: 0),
+                                                  display: display, bend: bend))
+            XCTAssertGreaterThan(edge.point(at: 0.5).y, 0)
+            for i in 0...100 { XCTAssertTrue(display.contains(edge.point(at: CGFloat(i) / 100))) }
+        }
+    }
+
+    func testGlideEndsAtTargetOnceAndRechecksBeforeClicking() async throws {
+        for mode in ["double", "stop", "changed"] {
+            let sink = Sink(), gate = LiveGate(), desktop = FakeDesktop(), frame = makeFrame(id: 1)
+            sink.pointerLocation = CGPoint(x: 10, y: 40)
+            let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame),
+                                    humanizeInput: true, typingDelayScale: 0)
+            let context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList, front: 42)
+            if mode == "stop" {
+                executor.checkUser = { if !sink.path.isEmpty { gate.advance(stop: true) } }
+            }
+            if mode == "changed" { desktop.targets = [known("First"), known("Second")] }
+            let step = try Step(line: mode == "double" ? "click 150 40 double" : "click 150 40 right")
+            let outcome = await executor.perform(step, context)
+            XCTAssertFalse(sink.path.isEmpty)
+            XCTAssertEqual(outcome.ran, mode == "double")
+            let end = CGPoint(x: 150, y: 40)
+            if mode == "double" {
+                XCTAssertEqual(sink.path.last, end)
+                XCTAssertEqual(sink.path.filter { $0 == end }.count, 1)
+                XCTAssertEqual(sink.actions, [.click(end, count: 1), .click(end, count: 2)])
+            } else {
+                XCTAssertTrue(sink.actions.isEmpty)
+                if mode == "stop" { XCTAssertEqual(sink.path.count, 1) }
+                else { XCTAssertEqual(sink.path.last, end) }
+            }
+        }
+    }
+
+    func testPacedDesktopClicksUseSystemPointerEvenWithMenuAlignmentOff() async throws {
+        let sink = Sink(), gate = LiveGate(), desktop = FakeDesktop(), frame = makeFrame(id: 1)
+        desktop.pointerWindowID = desktop.windowList.first?.id
+        let executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: FakeFrames(frame),
+                                humanizeInput: true, typingDelayScale: 0)
+        let context = StepContext(run: gate.ticket, turn: 1, frame: frame, windows: desktop.windowList,
+                                  front: 42, alignMenuPointer: false)
+        for line in ["click 80 40", "click 80 40 right", "click 80 40 double", "move 80 40", "scroll 80 40 down 3"] {
+            desktop.targets = [LiveTarget(), LiveTarget()]
+            let outcome = await executor.perform(try Step(line: line), context)
+            XCTAssertTrue(outcome.ran, line)
+        }
+        XCTAssertEqual(sink.destinations.map { $0?.alignCursor }, [true, true, true, true, false, false])
+        desktop.pointerWindowID = 999
+        let refused = await executor.perform(try Step(line: "click 80 40"), context)
+        XCTAssertFalse(refused.ran)
+        XCTAssertEqual(sink.actions.count, 6)
     }
 
     func testBackgroundMoveAndRightClickStayDirectedButNeverSubstituteForMenuInput() async throws {

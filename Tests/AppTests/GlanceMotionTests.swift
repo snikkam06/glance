@@ -164,7 +164,12 @@ final class GlanceMotionTests: XCTestCase {
         hud.pointerPosted(.move(point))
         await drainMain()
         XCTAssertTrue(hud.state.pointerAway)
+        XCTAssertTrue(panel.shown)
+        hud.setOverlaysHidden(true)
         CompatibilitySettings.setHideCursorDuringLiveSession(true)
+        // Restore before the defaults notification reaches the main run loop.
+        hud.setOverlaysHidden(false)
+        XCTAssertFalse(panel.shown)
         await drainMain()
         XCTAssertFalse(hud.state.pointerAway)
         hud.pointerPosted(.move(point))

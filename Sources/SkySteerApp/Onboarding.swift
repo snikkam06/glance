@@ -541,8 +541,9 @@ struct PreferencesCard: View {
     @AppStorage("alignMenuPointer") private var alignMenuPointer = true
     @AppStorage("followMacPointer") private var followMacPointer = false
     @AppStorage(CompatibilitySettings.screenCaptureKey) private var hideFromScreenCapture = false
+    @AppStorage(CompatibilitySettings.pointerSpeedKey) private var pointerSpeed = CompatibilitySettings.defaultPointerSpeed
     @AppStorage(CompatibilitySettings.typingWPMKey) private var typingWPM = CompatibilitySettings.defaultWPM
-    @AppStorage(CompatibilitySettings.inputTimingKey) private var outlierInputTiming = false
+    @AppStorage(CompatibilitySettings.inputTimingKey) private var naturalInputTiming = false
     @AppStorage(CompatibilitySettings.hideCursorDuringLiveSessionKey) private var hideCursorDuringLiveSession = false
 
     var body: some View {
@@ -573,19 +574,33 @@ struct PreferencesCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Divider()
                     HStack(spacing: Theme.medium) {
-                        Label("Outlier-style input", systemImage: "keyboard").font(Theme.heading)
+                        Label("Natural input timing", systemImage: "keyboard").font(Theme.heading)
                         Spacer(minLength: 0)
-                        Toggle("Outlier-style input", isOn: $outlierInputTiming)
+                        Toggle("Natural input timing", isOn: $naturalInputTiming)
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
-                    if outlierInputTiming {
+                    if naturalInputTiming {
                         Stepper(value: $typingWPM, in: CompatibilitySettings.typingRange, step: 5) {
                             Text("Typing speed · \(CompatibilitySettings.boundedWPM(typingWPM)) WPM")
                                 .font(Theme.label).monospacedDigit()
                         }
                         .accessibilityHint("Adjust the target words per minute in steps of five.")
+                        let speed = CompatibilitySettings.boundedPointerSpeed(pointerSpeed)
+                        HStack(spacing: Theme.medium) {
+                            Text("Pointer speed").font(Theme.label)
+                            Slider(value: Binding(get: { speed }, set: { pointerSpeed = $0 }),
+                                   in: CompatibilitySettings.pointerSpeedRange, step: 10)
+                                .controlSize(.small)
+                                .accessibilityLabel("Pointer speed")
+                                .accessibilityValue("\(Int(speed.rounded())) percent")
+                            Text("\(Int(speed.rounded()))%")
+                                .font(Theme.label).monospacedDigit()
+                                .frame(width: 48, alignment: .trailing)
+                                .accessibilityHidden(true)
+                        }
+                        .help("Adjust travel speed before Full Desktop clicks. 100% is the default.")
                     }
-                    Text("Types one character at a time with human-like pauses and holds clicks briefly. Nothing is pasted from the clipboard.")
+                    Text("Types one character at a time without using the clipboard and holds clicks briefly. In Full Desktop, foreground clicks move the Mac pointer.")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Divider()
@@ -595,7 +610,7 @@ struct PreferencesCard: View {
                 }
                 .padding(.top, Theme.small)
             } label: {
-                Label("Undetectable mode", systemImage: "eye.slash").font(Theme.heading)
+                Label("Screen capture & input", systemImage: "eye.slash").font(Theme.heading)
             }
             if model.vision == .passed {
                 controlTarget

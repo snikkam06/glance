@@ -3,7 +3,7 @@ import SkySteerCore
 import XCTest
 @testable import MacDesktop
 
-final class OutlierInputTests: XCTestCase {
+final class NaturalInputTests: XCTestCase {
     func testASCIICharactersUseRealKeyCodesAndShiftFlags() throws {
         let sink = EventSink(humanizeInput: true)
         let events = try sink.build(.text("A!a1 "))

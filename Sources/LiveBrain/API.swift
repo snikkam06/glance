@@ -8,11 +8,13 @@ public struct LiveOptions: Sendable {
     public var liveMode = false
     public var alignMenuPointer = false
     public var adaptiveReasoning = false
-    /// Outlier compatibility: type one grapheme at a time with natural pauses.
+    /// Paced input: pace typing and clicks and use the Mac pointer for foreground desktop clicks.
     public var humanizeInput = false
     /// Read the current target for each passage, including changes made during a session.
     public var typingWPM: @Sendable () -> Int = { CompatibilitySettings.defaultWPM }
-    /// Unit tests shorten the pauses; the app keeps natural timing.
+    /// Percentage of normal travel speed, sampled once per foreground click.
+    public var pointerSpeed: @Sendable () -> Double = { CompatibilitySettings.defaultPointerSpeed }
+    /// Unit tests shorten the pauses and glides. The app keeps natural timing.
     var typingDelayScale = 1.0
     public var provider: ModelProvider = .openAI
     public var model = "gpt-6.1-terra"

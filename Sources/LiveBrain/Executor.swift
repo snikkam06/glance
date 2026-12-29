@@ -200,11 +200,11 @@ public final class LiveGate: @unchecked Sendable {
     }
 
     /// Starts something that is not an input event, such as opening an app, under the same checks as a post.
-    func start(run: Int, sink: any InputSink, revision: Int? = nil, _ body: () -> Void) throws {
+    func start(run: Int, sink: any InputSink, revision: Int? = nil, _ body: () throws -> Void) throws {
         try lock.withLock {
             guard permits(run, revision) else { throw Rejection.superseded }
             try (sink as? any PreparedInputSink)?.checkListening()
-            body()
+            try body()
         }
     }
 
@@ -540,6 +540,40 @@ struct HumanTypist {
 
 }
 
+/// One quadratic Bézier per click. Choose the bend once so successive frames
+/// share a smooth path. Reflect outward bends back into the display.
+struct PointerGlide {
+    let start: CGPoint, end: CGPoint
+    private let control: CGPoint
+    let durationMs: Double
+
+    init?(from start: CGPoint, to end: CGPoint, display: CGRect,
+          speed: Double = CompatibilitySettings.defaultPointerSpeed,
+          bend: CGFloat = CGFloat.random(in: 0.10...0.26) * (Bool.random() ? 1 : -1)) {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let distance = hypot(dx, dy)
+        guard distance.isFinite, distance > 2 else { return nil }
+        self.start = start
+        self.end = end
+        durationMs = min(220, 65 + Double(distance) * 0.12) * 100 / CompatibilitySettings.boundedPointerSpeed(speed)
+        let mid = CGPoint(x: start.x + dx / 2, y: start.y + dy / 2)
+        let scale = min(160 / distance, max(-160 / distance, bend))
+        let candidate = CGPoint(x: mid.x - dy * scale, y: mid.y + dx * scale)
+        let opposite = CGPoint(x: mid.x + dy * scale, y: mid.y - dx * scale)
+        if display.contains(candidate) { control = candidate }
+        else if display.contains(opposite) { control = opposite }
+        else { control = mid }
+    }
+
+    func point(at progress: CGFloat) -> CGPoint {
+        if progress >= 1 { return end }
+        let t = progress * progress * (3 - 2 * progress)
+        let u = 1 - t
+        return CGPoint(x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+                       y: u * u * start.y + 2 * u * t * control.y + t * t * end.y)
+    }
+}
+
 @MainActor final class Executor {
     let sink: any InputSink
     let gate: LiveGate
@@ -548,6 +582,7 @@ struct HumanTypist {
     private let liveMode: Bool
     private let humanizeInput: Bool
     private let typingWPM: @Sendable () -> Int
+    private let pointerSpeed: @Sendable () -> Double
     private let typingDelayScale: Double
     private var humanTypist = HumanTypist()
     /// Throws when the user stopped, took over, or a newer instruction arrived.
@@ -591,10 +626,12 @@ struct HumanTypist {
 
     init(sink: any InputSink, gate: LiveGate, desktop: LiveDesktop, frames: LiveFrameSource, liveMode: Bool = false,
          humanizeInput: Bool = false, typingWPM: @escaping @Sendable () -> Int = { CompatibilitySettings.defaultWPM },
+         pointerSpeed: @escaping @Sendable () -> Double = { CompatibilitySettings.defaultPointerSpeed },
          typingDelayScale: Double = 1) {
         (self.sink, self.gate, self.desktop, self.frames, self.liveMode) = (sink, gate, desktop, frames, liveMode)
         self.humanizeInput = humanizeInput
         self.typingWPM = typingWPM
+        self.pointerSpeed = pointerSpeed
         self.typingDelayScale = max(0, typingDelayScale)
     }
 
@@ -737,7 +774,7 @@ struct HumanTypist {
                     throw Self.refuse("pointer_window", "the point is outside the selected app", .windowChanged)
                 }
             }
-        } else if context.alignMenuPointer, !holding, speechRevision == nil, let point = points.first {
+        } else if !holding, speechRevision == nil, let point = points.first {
             destination = try pointerDestination(step, context, inspected: inspected, point: point, front: front)
         }
         try await inject(step, points, inspected: inspected, destination: destination, context: context)
@@ -1035,8 +1072,10 @@ struct HumanTypist {
         let direct = inspected.destination
         let menu = menuTarget || step.name == "menu" || context.followingMenu
         switch step.command {
-        case .move, .click(_, _, .right): break
-        case .click(_, _, .left) where menu: break
+        case .click where humanizeInput: break
+        case .move where context.alignMenuPointer: break
+        case .click(_, _, .right) where context.alignMenuPointer: break
+        case .click(_, _, .left) where context.alignMenuPointer && menu: break
         default: return direct
         }
         guard let expected = context.front, let hit = inspected.fronts.first else {
@@ -1160,6 +1199,13 @@ struct HumanTypist {
             }
             guard gate.isCurrent(run) else { throw Rejection.superseded }
         case .click(_, _, let kind):
+            if humanizeInput, let destination, destination.alignCursor,
+               let pointer = sink as? any SystemPointerSink, let start = pointer.pointerLocation,
+               let path = PointerGlide(from: start, to: points[0], display: context.frame.geometry.display,
+                                       speed: pointerSpeed()) {
+                try await glide(pointer, along: path, target: destination, context: context)
+                try recheckClick(step, points, inspected, context)
+            }
             switch kind {
             case .left: try await press(.click(points[0], count: 1), run: run, destination: destination)
             case .right: try await press(.rightClick(points[0]), run: run, destination: destination)
@@ -1167,13 +1213,7 @@ struct HumanTypist {
                 try await press(.click(points[0], count: 1), run: run, destination: destination)
                 if humanizeInput {
                     try await humanPause(0.065...0.145)
-                    try checkScope(context)
-                    guard desktop.display() == context.frame.geometry.display else { throw Rejection.displayChanged }
-                    let current = try inspect(step, points, turn: context.turn)
-                    guard current.fronts == inspected.fronts, current.app == inspected.app,
-                          current.targets == inspected.targets else { throw Rejection.staleTarget }
-                    _ = try guardPoint(step, context)
-                    try user()
+                    try recheckClick(step, points, inspected, context)
                 }
                 try await press(.click(points[0], count: 2), run: run, destination: destination)
             }
@@ -1201,6 +1241,46 @@ struct HumanTypist {
     }
 
     private var heldAt = CGPoint.zero
+
+    private func recheckClick(_ step: Step, _ points: [CGPoint], _ inspected: Inspection,
+                              _ context: StepContext) throws {
+        try checkScope(context)
+        guard desktop.display() == context.frame.geometry.display else { throw Rejection.displayChanged }
+        guard frames.latest != nil else { throw Rejection.streamStalled }
+        let current = try inspect(step, points, turn: context.turn)
+        if context.expectedClick != nil, desktop.ownsKeyboard { throw Rejection.focusChanged }
+        if let field = context.requiredField, desktop.focusedElement() != field { throw Rejection.focusChanged }
+        guard current.fronts == inspected.fronts, current.app == inspected.app,
+              current.targets == inspected.targets else { throw Rejection.staleTarget }
+        _ = try guardPoint(step, context)
+        try user()
+    }
+
+    /// Only the final click sends mouse events. Interpolate by elapsed time so a
+    /// delayed frame never queues a burst of moves or extends the whole flight.
+    private func glide(_ pointer: any SystemPointerSink, along path: PointerGlide,
+                       target: PointerDestination, context: StepContext) async throws {
+        let began = nowMs()
+        var elapsed = 0.0
+        while elapsed < path.durationMs {
+            let tick = min(8, path.durationMs - elapsed)
+            if typingDelayScale > 0 {
+                try await Task.sleep(for: .milliseconds(tick * typingDelayScale))
+                elapsed = (nowMs() - began) / typingDelayScale
+            } else {
+                // Keep every cancellation checkpoint in zero-delay tests.
+                elapsed += tick
+            }
+            try user()
+            guard desktop.display() == context.frame.geometry.display else { throw Rejection.displayChanged }
+            guard desktop.frontApp()?.pid == target.pid else { throw Rejection.windowChanged }
+            let t = min(1, elapsed / path.durationMs)
+            let point = path.point(at: t)
+            try gate.start(run: context.run, sink: pointer, revision: speechRevision) {
+                try pointer.positionPointer(at: point)
+            }
+        }
+    }
 
     /// Apps follow a drag only when the pointer passes through the points between.
     private func slide(from start: CGPoint, to end: CGPoint, run: Int, _ at: (CGPoint) -> Void) async throws {

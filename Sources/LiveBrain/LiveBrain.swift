@@ -198,7 +198,7 @@ public struct Sent: Sendable {
         }
         executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames, liveMode: options.liveMode,
                             humanizeInput: options.humanizeInput, typingWPM: options.typingWPM,
-                            typingDelayScale: options.typingDelayScale)
+                            pointerSpeed: options.pointerSpeed, typingDelayScale: options.typingDelayScale)
         executor.didPost = { [weak self] time in self?.performance?.posted(at: time) }
         executor.checkUser = { [weak self] in
             guard let self else { throw CancellationError() }

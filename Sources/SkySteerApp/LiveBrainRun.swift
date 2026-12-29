@@ -160,6 +160,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
         options.humanizeInput = CompatibilitySettings.humanizesInput
         options.typingWPM = { CompatibilitySettings.typingWPM }
+        options.pointerSpeed = { CompatibilitySettings.pointerSpeed }
         let actWhileSpeaking: @Sendable () -> Bool = {
             config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
         }

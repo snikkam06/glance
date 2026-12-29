@@ -6,11 +6,12 @@ import SkySteerCore
 import XCTest
 @testable import SkySteerApp
 
-@MainActor final class AppOutlierCompatibilityTests: XCTestCase {
+@MainActor final class AppCapturePrivacyTests: XCTestCase {
     override func setUp() {
         CompatibilitySettings.setHidesFromScreenCapture(false)
         CompatibilitySettings.setHumanizesInput(false)
-        UserDefaults.standard.removeObject(forKey: CompatibilitySettings.legacyOutlierKey)
+        UserDefaults.standard.removeObject(forKey: CompatibilitySettings.legacyCompatibilityKey)
+        UserDefaults.standard.removeObject(forKey: CompatibilitySettings.previousInputTimingKey)
         CapturePrivacy.setMonitoring(false)
     }
 
@@ -18,7 +19,8 @@ import XCTest
         CapturePrivacy.setMonitoring(false)
         CompatibilitySettings.setHidesFromScreenCapture(false)
         CompatibilitySettings.setHumanizesInput(false)
-        UserDefaults.standard.removeObject(forKey: CompatibilitySettings.legacyOutlierKey)
+        UserDefaults.standard.removeObject(forKey: CompatibilitySettings.legacyCompatibilityKey)
+        UserDefaults.standard.removeObject(forKey: CompatibilitySettings.previousInputTimingKey)
     }
 
     func testCapturePrivacyMarksWindowsAsNotShareableOnlyWhenEnabled() {
@@ -55,11 +57,31 @@ import XCTest
 
         UserDefaults.standard.removeObject(forKey: CompatibilitySettings.screenCaptureKey)
         UserDefaults.standard.removeObject(forKey: CompatibilitySettings.inputTimingKey)
-        UserDefaults.standard.set(true, forKey: CompatibilitySettings.legacyOutlierKey)
+        UserDefaults.standard.set(true, forKey: CompatibilitySettings.legacyCompatibilityKey)
         CompatibilitySettings.migrateLegacyIfNeeded()
         XCTAssertTrue(CompatibilitySettings.hidesFromScreenCapture)
         XCTAssertTrue(CompatibilitySettings.humanizesInput)
-        XCTAssertNil(UserDefaults.standard.object(forKey: CompatibilitySettings.legacyOutlierKey))
+        XCTAssertNil(UserDefaults.standard.object(forKey: CompatibilitySettings.legacyCompatibilityKey))
+    }
+
+    func testPreviousInputTimingKeyMigratesToNaturalInputTiming() {
+        let defaults = UserDefaults.standard
+        for stored in [true, false] {
+            defaults.removeObject(forKey: CompatibilitySettings.inputTimingKey)
+            defaults.set(stored, forKey: CompatibilitySettings.previousInputTimingKey)
+            XCTAssertEqual(CompatibilitySettings.humanizesInput, stored, "reads the previous key before migration")
+            CompatibilitySettings.migrateLegacyIfNeeded()
+            XCTAssertEqual(CompatibilitySettings.humanizesInput, stored)
+            XCTAssertEqual(defaults.object(forKey: CompatibilitySettings.inputTimingKey) as? Bool, stored)
+            XCTAssertNil(defaults.object(forKey: CompatibilitySettings.previousInputTimingKey))
+        }
+        // A choice already saved under the new key wins over the previous key.
+        defaults.set(false, forKey: CompatibilitySettings.inputTimingKey)
+        defaults.set(true, forKey: CompatibilitySettings.previousInputTimingKey)
+        CompatibilitySettings.migrateLegacyIfNeeded()
+        XCTAssertFalse(CompatibilitySettings.humanizesInput)
+        XCTAssertNil(defaults.object(forKey: CompatibilitySettings.previousInputTimingKey))
+        defaults.removeObject(forKey: CompatibilitySettings.inputTimingKey)
     }
 
     func testCapturePrivacyMonitoringCatchesWindowsAppearingLater() async throws {
@@ -168,7 +190,7 @@ import XCTest
         model.endSession()
     }
 
-    func testOpeningSettingsDuringALiveOutlierInputSessionDoesNotStealFocus() async {
+    func testOpeningSettingsDuringALiveNaturalInputSessionDoesNotStealFocus() async {
         let backend = FakeBackend(grants: .execute)
         let model = await connectedModel(backend)
         await model.startExecute()

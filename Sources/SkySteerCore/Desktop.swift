@@ -75,7 +75,7 @@ package struct PointerDestination: Equatable, Sendable {
     package let pid: Int32
     package let window: Int
     package let origin: CGPoint
-    /// Only for a checked foreground menu or hover, never a drag or scroll.
+    /// Only for a checked foreground click or hover, never a drag or scroll.
     package var alignCursor = false
 
     package init(pid: Int32, window: Int, origin: CGPoint) {
@@ -123,6 +123,12 @@ package protocol PreparedInputSink: InputSink {
         -> (@Sendable () throws -> PendingRelease)?
     /// Throws unless the takeover monitor is listening, for actions that post no events of their own.
     func checkListening() throws
+}
+
+/// Position the desktop cursor without dispatching hover events along the path.
+package protocol SystemPointerSink: PreparedInputSink {
+    var pointerLocation: CGPoint? { get }
+    func positionPointer(at point: CGPoint) throws
 }
 
 package extension PreparedInputSink {

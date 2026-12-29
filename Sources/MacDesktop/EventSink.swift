@@ -21,7 +21,7 @@ struct HumanInputTiming: Sendable {
 }
 
 /// All posting is synchronous. The same marker identifies every event in this sink's tap.
-public final class EventSink: PreparedInputSink, @unchecked Sendable {
+public final class EventSink: SystemPointerSink, @unchecked Sendable {
     let marker = Int64.random(in: 1...Int64.max)
     private let lock = NSLock()
     private var monitor: CFMachPort?
@@ -32,7 +32,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     private let application: NSRunningApplication?
     package let applicationPID: pid_t?
     private let display: (id: CGDirectDisplayID, bounds: CGRect)?
-    /// Outlier compatibility: hold keys and mouse buttons briefly and separate events in time.
+    /// Paced input: hold keys and mouse buttons briefly and separate events in time.
     let humanizeInput: Bool
     /// Shortened in unit tests; natural timing in the app.
     var timing = HumanInputTiming.natural
@@ -70,6 +70,20 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     }
 
     package func checkListening() throws { _ = try listeningPort() }
+
+    package var pointerLocation: CGPoint? { CGEvent(source: nil)?.location }
+
+    private static var mouseBusy: Bool {
+        [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.hidSystemState, button: $0)
+        }
+    }
+
+    package func positionPointer(at point: CGPoint) throws {
+        guard humanizeInput, application == nil, display == nil else { throw Rejection.invalid }
+        guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+        guard !Self.mouseBusy, CGWarpMouseCursorPosition(point) == .success else { throw Rejection.inputFailed }
+    }
 
     private func listeningPort() throws -> CFMachPort {
         guard let port = lock.withLock({ observed ? monitor : nil }),
@@ -195,10 +209,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                     events = directed
                 case .systemPointer(_, let pointer):
                     recipient = nil
-                    let held = [CGMouseButton.left, .right, .center].contains {
-                        CGEventSource.buttonState(.hidSystemState, button: $0)
-                    }
-                    try Self.deliverSystemPointer(pointer, busy: held) { events.append($0) }
+                    try Self.deliverSystemPointer(pointer, busy: Self.mouseBusy) { events.append($0) }
                 }
                 return try Self.dispatch(events, delay: delay) { event in
                     if let recipient { event.postToPid(recipient) }
@@ -247,7 +258,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     static func alignment(for action: InputAction, destination: PointerDestination?) -> CGPoint? {
         guard destination?.alignCursor == true else { return nil }
         switch action {
-        case .move(let point), .click(let point, 1), .rightClick(let point): return point
+        case .move(let point), .click(let point, _), .rightClick(let point): return point
         default: return nil
         }
     }

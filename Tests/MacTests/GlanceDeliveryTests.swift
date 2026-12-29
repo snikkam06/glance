@@ -77,6 +77,7 @@ final class GlanceDeliveryTests: XCTestCase {
         var target = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
         target.alignCursor = true
         let cases: [(InputAction, [CGEventType])] = [
+            (.click(point, count: 2), [.mouseMoved, .leftMouseDown, .leftMouseUp]),
             (.click(point, count: 1), [.mouseMoved, .leftMouseDown, .leftMouseUp]),
             (.rightClick(point), [.mouseMoved, .rightMouseDown, .rightMouseUp]),
             (.move(point), [.mouseMoved])

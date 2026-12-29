@@ -343,11 +343,12 @@ struct GlanceGlyph: View {
     }
 
     /// Hides or restores the pointer without discarding its current flight or follow state.
-    func setHidden(_ hidden: Bool) {
+    func setHidden(_ hidden: Bool, restoreMotion: Bool = true) {
         guard hiddenByUser != hidden else { return }
         hiddenByUser = hidden
         if hidden { panel.orderOut(nil) }
-        else { draw() }
+        else if restoreMotion { draw() }
+        else { hide() }
     }
 
     private func draw(tick: Bool = false) {

@@ -334,7 +334,7 @@ class HUDPanel: NSPanel {
             }
             bubble?.setHidden(false)
             annotations?.setHidden(false)
-            glance?.setHidden(false)
+            glance?.setHidden(false, restoreMotion: !model.hidesCursorDuringLiveSession)
         }
     }
 
