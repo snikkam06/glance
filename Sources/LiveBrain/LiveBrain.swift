@@ -42,7 +42,7 @@ public struct Sent: Sendable {
         func snapshot() -> (lines: [String], complete: Bool) { lock.withLock { (lines, complete) } }
     }
 
-    private enum Piece { case first(Double), line(String, Double) }
+    private enum Piece { case first(Double), line(String, Double), expandedText }
 
     /// Replies in a row that held no command before the task stops as unusable.
     static let maxEmptyReplies = 3
@@ -196,7 +196,9 @@ public struct Sent: Sendable {
                                            session: defaultSession, onFirst: first, onLine: line)
             }
         }
-        executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames, liveMode: options.liveMode)
+        executor = Executor(sink: sink, gate: gate, desktop: desktop, frames: frames, liveMode: options.liveMode,
+                            humanizeInput: options.humanizeInput, typingWPM: options.typingWPM,
+                            pointerSpeed: options.pointerSpeed, typingDelayScale: options.typingDelayScale)
         executor.didPost = { [weak self] time in self?.performance?.posted(at: time) }
         executor.checkUser = { [weak self] in
             guard let self else { throw CancellationError() }
@@ -764,6 +766,7 @@ public struct Sent: Sendable {
         (chain, recoveringSocket) = (nil, false)
         history = Array(history.suffix(12))
         var lookAt = posted ? lastInputAt.map { $0 + options.settle } : nil, click: ClickResult?, first = true, outdated = 0
+        var verificationBaseline: LiveFrame?
         var turns = 0, limit = options.maxTurns
         var menu: MenuTransition?
         while limit.map({ turns < $0 }) ?? true {
@@ -880,6 +883,10 @@ public struct Sent: Sendable {
             // edit from a stalled capture of the state before that input.
             if ledger.work.readOnly, !unseen.isEmpty { return conclude(.unverified("The screen hasn’t updated since the last action. I paused to avoid repeating it.")) }
             compact()
+            if verifying, closeUp == nil, let before = verificationBaseline {
+                closeUp = current.resultRegion(since: before)
+            }
+            verificationBaseline = nil
             let result = try await turn(current, menu: menu)
             menu = result.pacing.menu
             // Reading something long takes a turn per screen; a turn that learned nothing new still counts.
@@ -904,6 +911,7 @@ public struct Sent: Sendable {
                 if ledger.work.stage == .working, !verifying, ending.isCompletion {
                     guard isNew else { return conclude(.unverified("")) }
                     (verifying, looks) = (true, 0)
+                    verificationBaseline = current
                     taskLog?.write("checking_result")
                     history.append(["role": "user", "content": "Check the proposed result against the brief on this fresh image. "
                         + "Read only. Return done or the checked answer if supported, otherwise finish unverified with the gap."])
@@ -933,12 +941,32 @@ public struct Sent: Sendable {
                         return conclude(.unverified(""))
                     } else {
                         (verifying, looks) = (true, 0)
+                        verificationBaseline = current
                         // Once for the whole task, not for each step: the model has to see what its last commands did.
                         taskLog?.write("checking_result")
                         history.append(["role": "user", "content": "You wrote done before the result could be seen. The new image shows the "
                             + "screen after it. Only look now; commands that act do not run. If it shows what was asked, write done. "
                             + "If it does not tell, or something is missing, write finish unverified and what you see. "
                             + "wait and inspect are allowed."])
+                        continue
+                    }
+                }
+                // A confirmation can arrive while the first read-only check is in
+                // flight. Spend one more look only on materially different evidence.
+                if case .unverified = ending, verifying, looks == 0, isNew, posted,
+                   limit.map({ turns < $0 }) ?? true {
+                    let deadline = nowMs() + 450
+                    while nowMs() < deadline, gate.isCurrent(observation), !mustHold, pending.isEmpty,
+                          !stopRequested, let latest = frames.latest, latest.geometry == current.geometry,
+                          !latest.differsMaterially(from: current) {
+                        try await Task.sleep(for: .milliseconds(25))
+                    }
+                    guard gate.isCurrent(observation), !mustHold, pending.isEmpty, !stopRequested else { continue }
+                    if let latest = frames.latest, latest.geometry == current.geometry,
+                       latest.capturedAt > current.capturedAt, latest.differsMaterially(from: current) {
+                        verificationBaseline = current
+                        looks += 1
+                        history.append(["role": "user", "content": "The screen changed during verification. Read only. Check the new evidence against the requested result. If still unclear, finish unverified."])
                         continue
                     }
                 }
@@ -1170,6 +1198,10 @@ public struct Sent: Sendable {
             request.focus = " In front: \(app)."
         }
         if let focus { request.focus += " Keyboard focus: \(focus.role)." }
+        if verifying {
+            request.focus += " Read only. Check the requested result against the current screen. A sent command alone proves nothing."
+            if profile.allowedCommands.contains("inspect") { request.focus += " For small text use inspect before giving up." }
+        }
         if typedReview != nil, !verifying {
             request.focus += " Compare the full text with what you typed. Before Return, verify the intended result is highlighted. If uncertain, inspect or choose the exact visible row."
         }
@@ -1241,6 +1273,7 @@ public struct Sent: Sendable {
         let allowReconnect = !recoveringSocket
         let key = key, box = ReplyBox(), sending = request
         let bufferUntilStreamEnds = profile.bufferUntilStreamEnds
+        let commandLimit = min(options.maxCommandsPerTurn, profile.maxCommandsPerTurn)
         streaming = true
         let turn = turnCount, run = self.run, started = nowMs()
         performance?.request(effort: options.thinking ?? options.effort, stage: ledger.work.stage, verifying: verifying && ledger.work.brief != nil)
@@ -1257,13 +1290,19 @@ public struct Sent: Sendable {
                 }
                 let buffered = BufferedLines()
                 let first: @Sendable () -> Void = { continuation.yield(.first(nowMs())) }
+                var remaining = commandLimit
                 let line: (String) -> Void = {
                     let at = nowMs()
                     received?.add($0)
-                    if bufferUntilStreamEnds {
-                        buffered.items.append(($0, at))
-                    } else {
-                        continuation.yield(.line($0, at))
+                    let items = Step.typingLines($0, remaining: remaining)
+                    if items.count > 1 { continuation.yield(.expandedText) }
+                    for item in items {
+                        remaining -= 1
+                        if bufferUntilStreamEnds {
+                            buffered.items.append((item, at))
+                        } else {
+                            continuation.yield(.line(item, at))
+                        }
                     }
                 }
                 do {
@@ -1330,11 +1369,14 @@ public struct Sent: Sendable {
         var batch: [LiveCommand] = []
         var conditioned = false
         var directive: AdaptiveWork.Directive?
-        var lost: Error?, hasLine = false
+        var lost: Error?, hasLine = false, expandedText = false
         do { for try await piece in pieces {
             // The user changed the plan, started speaking or stopped, so the rest of it must not run, whether or not it
             // has already arrived.
             if !pending.isEmpty || stopRequested || speaking || readerTask.isCancelled || self.run != run { break }
+            // The server remembers one line, but our history records each checked
+            // chunk. Never reuse that chain if only a prefix made it through.
+            if case .expandedText = piece { expandedText = true; continue }
             guard case .line(let line, let arrived) = piece else {
                 if case .first(let at) = piece {
                     performance?.first(at - started, transport: box.fellBack ? nil : socket?.name)
@@ -1346,7 +1388,6 @@ public struct Sent: Sendable {
                 hasLine = true
                 performance?.commanded(arrived - started)
             }
-            let commandLimit = min(options.maxCommandsPerTurn, profile.maxCommandsPerTurn)
             // A control line is terminal. Drain the stream for reuse, never dispatch
             // a trailing line or execute text from the brief as a command.
             if directive != nil { continue }
@@ -1943,7 +1984,7 @@ public struct Sent: Sendable {
         if socket != nil { recoveringSocket = box.fellBack }
         // The next request may carry only what is new if the model's own memory of this turn is what happened: a whole reply,
         // with every line of it run or said to be not done.
-        if commands > 0, commands == lineCount, lost == nil, !heldUp, !isVoid, var next = box.chain,
+        if !expandedText, commands > 0, commands == lineCount, lost == nil, !heldUp, !isVoid, var next = box.chain,
            next.lines == lineCount || next.lines > lineCount && (refused || wokeUp) {
             if refused, next.lines > lineCount { results.append("The lines after that one did not run.") }
             if idleWaits > 0, request.detail == nil {

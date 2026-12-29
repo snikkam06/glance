@@ -145,6 +145,44 @@ final class GlanceMotionTests: XCTestCase {
         XCTAssertFalse(panel.shown)
     }
 
+    @MainActor func testDisablingPointerAnimationResetsDockAndAllowsReenabling() async throws {
+        let key = CompatibilitySettings.hideCursorDuringLiveSessionKey
+        let original = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(original, forKey: key) }
+        CompatibilitySettings.setHideCursorDuringLiveSession(false)
+        let backend = FakeBackend(grants: .execute)
+        let model = await connectedModel(backend)
+        let panel = FakePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: true)
+        let hud = HUDPanelController(model: model, connect: {}, glanceWindow: panel, makePanel: {
+            FakePanel(contentRect: $0, styleMask: $1, backing: .buffered, defer: true)
+        })
+        await model.startExecute()
+        defer { model.endSession() }
+        let send = try XCTUnwrap(backend.callbacks.last).onEvent
+        send(LabEvent(.instruction, run: 1))
+        hud.pointerPosted(.move(point))
+        await drainMain()
+        XCTAssertTrue(hud.state.pointerAway)
+        XCTAssertTrue(panel.shown)
+        hud.setOverlaysHidden(true)
+        CompatibilitySettings.setHideCursorDuringLiveSession(true)
+        // Restore before the defaults notification reaches the main run loop.
+        hud.setOverlaysHidden(false)
+        XCTAssertFalse(panel.shown)
+        await drainMain()
+        XCTAssertFalse(hud.state.pointerAway)
+        hud.pointerPosted(.move(point))
+        await drainMain()
+        XCTAssertFalse(hud.state.pointerAway)
+        XCTAssertFalse(panel.shown)
+        CompatibilitySettings.setHideCursorDuringLiveSession(false)
+        hud.pointerPosted(.move(point))
+        await drainMain()
+        XCTAssertTrue(panel.shown)
+        XCTAssertTrue(hud.state.pointerAway)
+    }
+
     @MainActor func testQueuedFinishCannotHideTheNextTasksPointer() async throws {
         let backend = FakeBackend(grants: .execute)
         let model = await connectedModel(backend)

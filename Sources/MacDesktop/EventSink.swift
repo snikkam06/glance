@@ -4,8 +4,24 @@ import Carbon.HIToolbox
 import Foundation
 import SkySteerCore
 
+/// Natural-looking timing for synthetic input. Tests may shorten the ranges.
+struct HumanInputTiming: Sendable {
+    var keyDwell: ClosedRange<Double> = 0.045...0.115
+    var clickDwell: ClosedRange<Double> = 0.055...0.125
+
+    static let natural = HumanInputTiming()
+
+    private func sample(_ range: ClosedRange<Double>) -> Double {
+        let lower = max(0, range.lowerBound), upper = max(lower, range.upperBound)
+        return lower == upper ? lower : Double.random(in: lower...upper)
+    }
+
+    func keyHold() -> Double { sample(keyDwell) }
+    func clickHold() -> Double { sample(clickDwell) }
+}
+
 /// All posting is synchronous. The same marker identifies every event in this sink's tap.
-public final class EventSink: PreparedInputSink, @unchecked Sendable {
+public final class EventSink: SystemPointerSink, @unchecked Sendable {
     let marker = Int64.random(in: 1...Int64.max)
     private let lock = NSLock()
     private var monitor: CFMachPort?
@@ -16,9 +32,15 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     private let application: NSRunningApplication?
     package let applicationPID: pid_t?
     private let display: (id: CGDirectDisplayID, bounds: CGRect)?
+    /// Paced input: hold keys and mouse buttons briefly and separate events in time.
+    let humanizeInput: Bool
+    /// Shortened in unit tests; natural timing in the app.
+    var timing = HumanInputTiming.natural
 
-    public init(application: NSRunningApplication? = nil, displayID: CGDirectDisplayID? = nil) {
+    public init(application: NSRunningApplication? = nil, displayID: CGDirectDisplayID? = nil,
+                humanizeInput: Bool = false) {
         self.application = application
+        self.humanizeInput = humanizeInput
         applicationPID = application?.processIdentifier
         display = displayID.map { ($0, CGDisplayBounds($0)) }
     }
@@ -48,6 +70,20 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     }
 
     package func checkListening() throws { _ = try listeningPort() }
+
+    package var pointerLocation: CGPoint? { CGEvent(source: nil)?.location }
+
+    private static var mouseBusy: Bool {
+        [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.hidSystemState, button: $0)
+        }
+    }
+
+    package func positionPointer(at point: CGPoint) throws {
+        guard humanizeInput, application == nil, display == nil else { throw Rejection.invalid }
+        guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+        guard !Self.mouseBusy, CGWarpMouseCursorPosition(point) == .success else { throw Rejection.inputFailed }
+    }
 
     private func listeningPort() throws -> CFMachPort {
         guard let port = lock.withLock({ observed ? monitor : nil }),
@@ -108,6 +144,29 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     }
 
     package func prepare(_ action: InputAction, destination: PointerDestination? = nil) throws -> @Sendable () throws -> Void {
+        let batch = try prepareBatch(action, destination: destination)
+        return { _ = try batch(nil) }
+    }
+
+    package func preparePress(_ action: InputAction, destination: PointerDestination?) throws
+        -> (@Sendable () throws -> PendingRelease)? {
+        guard humanizeInput else { return nil }
+        let delay: Double
+        switch action {
+        case .click, .rightClick: delay = timing.clickHold()
+        case .key: delay = timing.keyHold()
+        case .text(let text) where text.count == 1: delay = timing.keyHold()
+        default: return nil
+        }
+        let batch = try prepareBatch(action, destination: destination)
+        return {
+            guard let release = try batch(delay) else { throw Rejection.invalid }
+            return release
+        }
+    }
+
+    private func prepareBatch(_ action: InputAction, destination: PointerDestination?) throws
+        -> @Sendable (Double?) throws -> PendingRelease? {
         let port = try listeningPort()
         try validateApplication()
         let delivery = try delivery(for: action, destination: destination, scopedTo: applicationPID)
@@ -126,7 +185,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         let release: Bool
         if case .dragUp = action { release = true } else { release = false }
         let batch = Batch(delivery: delivery, port: port)
-        return { [self] in
+        return { [self] delay in
             try lock.withLock {
                 // A prebuilt mouse-up must still drain if the tap was disabled mid-gesture.
                 guard release || (monitor === batch.port && observed && CGEvent.tapIsEnabled(tap: batch.port)) else {
@@ -139,21 +198,46 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
                         throw Rejection.focusChanged
                     }
                 }
+                var events: [CGEvent] = []
+                let recipient: pid_t?
                 switch batch.delivery {
-                case .keyboard(let events):
-                    try Self.deliverKeyboard(events, held: CGEventSource.flagsState(.hidSystemState)) {
-                        $0.post(tap: .cghidEventTap)
-                    }
-                case .applicationKeyboard(let pid, let events), .pointer(let pid, let events):
-                    // Do not copy the foreground user's modifiers or inject
-                    // key-up events into their keyboard stream.
-                    for event in events { event.postToPid(pid) }
-                case .systemPointer(_, let events):
-                    let held = [CGMouseButton.left, .right, .center].contains {
-                        CGEventSource.buttonState(.hidSystemState, button: $0)
-                    }
-                    try Self.deliverSystemPointer(events, busy: held) { $0.post(tap: .cghidEventTap) }
+                case .keyboard(let keys):
+                    recipient = nil
+                    try Self.deliverKeyboard(keys, held: CGEventSource.flagsState(.hidSystemState)) { events.append($0) }
+                case .applicationKeyboard(let pid, let directed), .pointer(let pid, let directed):
+                    recipient = pid
+                    events = directed
+                case .systemPointer(_, let pointer):
+                    recipient = nil
+                    try Self.deliverSystemPointer(pointer, busy: Self.mouseBusy) { events.append($0) }
                 }
+                return try Self.dispatch(events, delay: delay) { event in
+                    if let recipient { event.postToPid(recipient) }
+                    else { event.post(tap: .cghidEventTap) }
+                }
+            }
+        }
+    }
+
+    /// The gate serializes access to these prebuilt events, including emergency release.
+    private struct Releases: @unchecked Sendable { let events: ArraySlice<CGEvent> }
+
+    // Called synchronously under the gate. All waits belong outside the
+    // critical section so takeover can drain a pending release immediately.
+    static func dispatch(_ events: [CGEvent], delay: Double?, send: @escaping @Sendable (CGEvent) -> Void)
+        throws -> PendingRelease? {
+        guard let delay else { events.forEach(send); return nil }
+        guard let up = events.firstIndex(where: { [.keyUp, .leftMouseUp, .rightMouseUp].contains($0.type) }),
+              up > 0 else { throw Rejection.invalid }
+        let releases = Releases(events: events[up...])
+        for event in events[..<up] {
+            event.timestamp = CGEventTimestamp(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+            send(event)
+        }
+        return PendingRelease(delay: delay) {
+            for event in releases.events {
+                event.timestamp = CGEventTimestamp(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+                send(event)
             }
         }
     }
@@ -166,7 +250,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         let pressed = held.intersection(modifiers)
         if !pressed.isEmpty {
             guard let key = events.first(where: { $0.type == .keyDown }),
-                  key.flags.intersection(modifiers) == pressed else { throw Rejection.inputFailed }
+                  key.flags.intersection(modifiers) == pressed else { throw Rejection.modifierConflict }
         }
         for event in events where pressed.isEmpty || event.type != .flagsChanged { send(event) }
     }
@@ -174,7 +258,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
     static func alignment(for action: InputAction, destination: PointerDestination?) -> CGPoint? {
         guard destination?.alignCursor == true else { return nil }
         switch action {
-        case .move(let point), .click(let point, 1), .rightClick(let point): return point
+        case .move(let point), .click(let point, _), .rightClick(let point): return point
         default: return nil
         }
     }
@@ -291,7 +375,7 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
             event.flags = []
             events = [event]
         case .key(let chord): events = try Self.shortcut(chord)
-        case .text(let text): events = try Self.characters(text)
+        case .text(let text): events = try Self.characters(text, mappedKeys: humanizeInput)
         }
         for event in events { event.setIntegerValueField(.eventSourceUserData, value: marker) }
         return events
@@ -305,26 +389,67 @@ public final class EventSink: PreparedInputSink, @unchecked Sendable {
         return event
     }
 
-    private static func characters(_ text: String) throws -> [CGEvent] {
+    private static func characters(_ text: String, mappedKeys: Bool) throws -> [CGEvent] {
         guard !text.isEmpty, text.count <= 8, text.utf16.count <= 20,
               !text.unicodeScalars.contains(where: {
                   CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
               }) else { throw Rejection.invalid }
         // Some controls consume just the first character of a Unicode event. Keep the
         // checked batch intact, but give each grapheme its own key-down and key-up.
+        // ASCII also gets its real virtual key and Shift flag so the event's code,
+        // keyCode and shiftKey look like a physical key rather than virtual key 0.
         return try text.flatMap { character in
             let units = Array(character.utf16)
-            return try [true, false].map { down in
-                let event = try key(0, down: down)
+            let mapped = mappedKeys ? asciiKeys[character] : nil
+            let flags = mapped?.shift == true ? shiftFlags : []
+            // Balance synthetic Shift inside this grapheme. The gate drains Shift-up
+            // with key-up on interruption. deliverKeyboard omits both transitions
+            // when the user already holds Shift.
+            var events: [CGEvent] = []
+            if !flags.isEmpty { events.append(try key(CGKeyCode(kVK_Shift), down: true, flags: flags)) }
+            for down in [true, false] {
+                let event = try key(mapped?.code ?? 0, down: down, flags: flags)
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                return event
+                events.append(event)
             }
+            if !flags.isEmpty { events.append(try key(CGKeyCode(kVK_Shift), down: false)) }
+            return events
         }
     }
 
+    /// Physical US-layout keys for printable ASCII. Shifted characters use the unshifted
+    /// key and set Shift; events still carry their Unicode string so layouts keep working.
+    private static let asciiKeys: [Character: (code: CGKeyCode, shift: Bool)] = {
+        var keys: [Character: (code: CGKeyCode, shift: Bool)] = [:]
+        func add(_ character: Character, _ code: Int, shifted: Character? = nil) {
+            keys[character] = (CGKeyCode(code), false)
+            if let shifted { keys[shifted] = (CGKeyCode(code), true) }
+        }
+        for (index, scalar) in "abcdefghijklmnopqrstuvwxyz".utf8.enumerated() {
+            let keyCodes = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6]
+            let lower = Character(UnicodeScalar(scalar))
+            let upper = Character(String(lower).uppercased())
+            add(lower, keyCodes[index], shifted: upper)
+        }
+        let shiftedDigits: [(Character, Int, Character)] = [
+            ("1", 18, "!"), ("2", 19, "@"), ("3", 20, "#"), ("4", 21, "$"), ("5", 23, "%"),
+            ("6", 22, "^"), ("7", 26, "&"), ("8", 28, "*"), ("9", 25, "("), ("0", 29, ")"),
+        ]
+        for (digit, code, shifted) in shiftedDigits { add(digit, code, shifted: shifted) }
+        let punctuation: [(Character, Int, Character?)] = [
+            (" ", 49, nil), ("-", 27, "_"), ("=", 24, "+"), ("[", 33, "{"), ("]", 30, "}"),
+            ("\\", 42, "|"), (";", 41, ":"), ("'", 39, "\""), (",", 43, "<"), (".", 47, ">"),
+            ("/", 44, "?"), ("`", 50, "~"),
+        ]
+        for (character, code, shifted) in punctuation { add(character, code, shifted: shifted) }
+        return keys
+    }()
+
+    private static let shiftFlags: CGEventFlags = [.maskShift, .init(rawValue: UInt64(NX_DEVICELSHIFTKEYMASK))]
+
     private static let modifierKeys: [(name: KeyChord.Modifier, code: Int, flags: CGEventFlags)] = [
         (.cmd, kVK_Command, [.maskCommand, .init(rawValue: UInt64(NX_DEVICELCMDKEYMASK))]),
-        (.shift, kVK_Shift, [.maskShift, .init(rawValue: UInt64(NX_DEVICELSHIFTKEYMASK))]),
+        (.shift, kVK_Shift, shiftFlags),
         (.opt, kVK_Option, [.maskAlternate, .init(rawValue: UInt64(NX_DEVICELALTKEYMASK))]),
         (.ctrl, kVK_Control, [.maskControl, .init(rawValue: UInt64(NX_DEVICELCTLKEYMASK))]),
     ]

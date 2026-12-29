@@ -85,10 +85,20 @@ class HUDPanel: NSPanel {
             if !state.pointerAway { glance?.hide() }
             return
         }
-        if annotations == nil { annotations = AnnotationPanel() }
+        if annotations == nil {
+            annotations = AnnotationPanel()
+            if overlaysHidden { annotations?.setHidden(true) }
+        }
         annotations?.show(marks)
         bubble?.avoid(marks)
-        if glance == nil { glance = GlanceCursor(colors: state.colors) }
+        guard !model.hidesCursorDuringLiveSession else {
+            glance?.hide()
+            return
+        }
+        if glance == nil {
+            glance = GlanceCursor(colors: state.colors)
+            if overlaysHidden { glance?.setHidden(true) }
+        }
         glance?.point(at: mark.target, home: cursorHome, first: first)
     }
     private var cursorHome: CGPoint {
@@ -104,6 +114,8 @@ class HUDPanel: NSPanel {
     private var lastDoneRun: Int?
     /// The capsule moved to the bottom because the model's pointer needed what was under it at the top.
     private(set) var atBottom = false
+    /// All floating overlays are temporarily hidden by the global quick-hide shortcut.
+    private(set) var overlaysHidden = false
 
     init(model: AppModel, connect: @escaping () -> Void,
          doneDisplayDuration: TimeInterval = HUDPanelController.defaultDoneDisplayDuration,
@@ -129,6 +141,7 @@ class HUDPanel: NSPanel {
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.setAccessibilityLabel("Glance status")
+        CapturePrivacy.apply(to: panel)
         panel.delegate = self
         panel.place = { [weak self] size in
             let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
@@ -160,6 +173,18 @@ class HUDPanel: NSPanel {
                 self?.glance?.hide()
                 // A new session starts at the top again.
                 self?.place(atBottom: false)
+            }
+            .store(in: &watches)
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if model.hidesCursorDuringLiveSession {
+                    glance?.hide()
+                    if state.pointerAway { state.pointerAway = false }
+                } else {
+                    updateFollower()
+                }
             }
             .store(in: &watches)
         model.capsule = self
@@ -206,13 +231,15 @@ class HUDPanel: NSPanel {
         let idle = phase == .ready || phase == .listening || (phase == .done && state.doneDismissed)
             || (phase == .answered && !state.answerOpen)
         let follow = model.hasLive && model.selectedApplication == nil && idle && !state.typing &&
-            !state.pointerAway && UserDefaults.standard.bool(forKey: "followMacPointer")
+            !state.pointerAway && !model.hidesCursorDuringLiveSession &&
+            UserDefaults.standard.bool(forKey: "followMacPointer")
         if follow, glance == nil { glance = GlanceCursor(colors: state.colors) }
         glance?.followMouse(follow)
     }
 
     /// Type a Task, from the capsule or the menu. Opens the field only; nothing is sent until the user presses Send.
     func typeTask() {
+        if overlaysHidden { setOverlaysHidden(false) }
         guard model.canTakeTask else {
             model.dismissFailure()
             return connect()
@@ -276,10 +303,38 @@ class HUDPanel: NSPanel {
         state.visible = visible
         if visible {
             panel.setFrame(panel.frame, display: true)
-            panel.orderFrontRegardless()
+            if !overlaysHidden { panel.orderFrontRegardless() }
         } else {
             state.hoveredControl = nil
             panel.orderOut(nil)
+        }
+    }
+
+    /// Hides or restores every floating overlay without changing any task, answer or guidance state.
+    func toggleOverlaysHidden() {
+        setOverlaysHidden(!overlaysHidden)
+    }
+
+    func setOverlaysHidden(_ hidden: Bool) {
+        guard overlaysHidden != hidden else { return }
+        overlaysHidden = hidden
+        if hidden {
+            panel.orderOut(nil)
+            bubble?.setHidden(true)
+            annotations?.setHidden(true)
+            glance?.setHidden(true)
+        } else {
+            if state.visible {
+                if state.typing {
+                    panel.allowsKey = true
+                    panel.makeKeyAndOrderFront(nil)
+                } else {
+                    panel.orderFrontRegardless()
+                }
+            }
+            bubble?.setHidden(false)
+            annotations?.setHidden(false)
+            glance?.setHidden(false, restoreMotion: !model.hidesCursorDuringLiveSession)
         }
     }
 
@@ -684,7 +739,11 @@ extension HUDPanelController: LiveCapsule {
         DispatchQueue.main.async { [weak self, generation = model.generation] in
             guard let self, model.generation == generation, model.mode == .live,
                   model.hud.phase != .stopped else { return }
-            if glance == nil { glance = GlanceCursor(colors: state.colors) }
+            guard !model.hidesCursorDuringLiveSession else { return }
+            if glance == nil {
+                glance = GlanceCursor(colors: state.colors)
+                if overlaysHidden { glance?.setHidden(true) }
+            }
             glance?.post(action, home: cursorHome)
             if !state.pointerAway { state.pointerAway = true }
         }

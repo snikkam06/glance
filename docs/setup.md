@@ -73,7 +73,9 @@ For a rotatable illustration, try “Show a rocket in 3D and label the parts.”
 
 Close the answer to clear its marks. A new task, switching apps or Spaces, or **End Session** clears the desktop marks too. Glance uses the existing capture on this Mac to follow individual targets while the answer is open. It sends no extra images for tracking. Rapid scrolling, repeated patterns, layout changes or lost targets can make marks disappear or shift. Ask again on the new view. Independent control and the local model do not show these overlays.
 
-For a companion between tasks, enable **Settings → Work in → Follow my pointer between tasks** before starting Full Desktop. This is off by default. macOS **Reduce Motion** skips cursor travel and shows the finished drawings immediately.
+Turn off **Settings → Pointer animation** to remove the animated Glance pointer during Execute. The Mac pointer, click targets and drawings are unchanged. Turning animation back on restores it for the next action.
+
+With animation on, enable **Settings → Work in → Follow my pointer between tasks** before starting Full Desktop for a companion between tasks. Following is off by default. macOS **Reduce Motion** skips cursor travel and shows the finished drawings immediately.
 
 ## Known limits
 

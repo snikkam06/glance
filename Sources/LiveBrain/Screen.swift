@@ -76,6 +76,24 @@ public struct LiveFrame: Sendable {
     /// Six cells is about one small button. A blinking caret or the menu bar clock stays below it.
     public func differsMaterially(from old: LiveFrame) -> Bool { changedCells(since: old) >= 6 }
 
+    /// Supply a readable crop for a localized result, such as a confirmation
+    /// banner. A change by itself is never evidence that a task succeeded.
+    func resultRegion(since old: LiveFrame) -> CGRect? {
+        let columns = Signature.columns, rows = Signature.rows
+        guard geometry == old.geometry, capturedAt > old.capturedAt,
+              signature.count == columns * rows, old.signature.count == signature.count else { return nil }
+        let size = geometry.pixels
+        let w = size.width / CGFloat(columns), h = size.height / CGFloat(rows)
+        var box = CGRect.null, count = 0
+        for i in signature.indices where abs(Int(signature[i]) - Int(old.signature[i])) > 12 {
+            box = box.union(CGRect(x: CGFloat(i % columns) * w, y: CGFloat(i / columns) * h, width: w, height: h))
+            count += 1
+        }
+        guard count >= 6 else { return nil }
+        let region = box.insetBy(dx: -80, dy: -60).intersection(CGRect(origin: .zero, size: size))
+        return region.width * region.height < size.width * size.height * 0.65 ? region : nil
+    }
+
     /// A capture check after the picture was drawn confirms it stayed on
     /// screen. Elapsed wall time alone says nothing if the stream stalled.
     func held(for ms: Double, checkedAt: Double, after: Double?) -> Bool {

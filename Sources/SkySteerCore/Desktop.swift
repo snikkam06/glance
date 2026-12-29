@@ -75,7 +75,7 @@ package struct PointerDestination: Equatable, Sendable {
     package let pid: Int32
     package let window: Int
     package let origin: CGPoint
-    /// Only for a checked foreground menu or hover, never a drag or scroll.
+    /// Only for a checked foreground click or hover, never a drag or scroll.
     package var alignCursor = false
 
     package init(pid: Int32, window: Int, origin: CGPoint) {
@@ -102,17 +102,38 @@ package struct ApplicationFocus: Sendable {
     }
 }
 
+/// An already dispatched press. Only the gate may drain its matching releases.
+package final class PendingRelease: Sendable {
+    package let delay: Double
+    package let send: @Sendable () -> Void
+
+    package init(delay: Double, send: @escaping @Sendable () -> Void) {
+        self.delay = delay
+        self.send = send
+    }
+}
+
 /// A device may construct its event pair before entering the critical section.
 package protocol PreparedInputSink: InputSink {
     /// A scoped sink can only deliver to this process, including keyboard events.
     var applicationPID: Int32? { get }
     @MainActor func prepareFocus() throws -> ApplicationFocus?
     func prepare(_ action: InputAction, destination: PointerDestination?) throws -> @Sendable () throws -> Void
+    func preparePress(_ action: InputAction, destination: PointerDestination?) throws
+        -> (@Sendable () throws -> PendingRelease)?
     /// Throws unless the takeover monitor is listening, for actions that post no events of their own.
     func checkListening() throws
 }
 
+/// Position the desktop cursor without dispatching hover events along the path.
+package protocol SystemPointerSink: PreparedInputSink {
+    var pointerLocation: CGPoint? { get }
+    func positionPointer(at point: CGPoint) throws
+}
+
 package extension PreparedInputSink {
+    func preparePress(_ action: InputAction, destination: PointerDestination?) throws
+        -> (@Sendable () throws -> PendingRelease)? { nil }
     var applicationPID: Int32? { nil }
     @MainActor func prepareFocus() throws -> ApplicationFocus? { nil }
 }

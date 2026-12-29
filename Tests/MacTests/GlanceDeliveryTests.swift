@@ -55,11 +55,29 @@ final class GlanceDeliveryTests: XCTestCase {
         XCTAssertThrowsError(try sink.delivery(for: .key(blocked), destination: nil, scopedTo: app))
     }
 
+    @MainActor func testPacedPointerInputStaysAtTheCheckedTarget() throws {
+        let sink = EventSink(humanizeInput: true)
+        let point = CGPoint(x: 310, y: 210)
+        var target = PointerDestination(pid: 123456, window: 9, origin: .zero)
+        for aligned in [false, true] {
+            target.alignCursor = aligned
+            let delivery = try sink.delivery(for: .click(point, count: 1), destination: target)
+            switch delivery {
+            case .pointer(_, let events), .systemPointer(_, let events):
+                XCTAssertTrue(events.allSatisfy { $0.location == point })
+                XCTAssertEqual(events.filter { $0.type == .leftMouseDown }.count, 1)
+                XCTAssertEqual(events.filter { $0.type == .leftMouseUp }.count, 1)
+            default: XCTFail("Expected a pointer event")
+            }
+        }
+    }
+
     func testAlignedEventsUseGlobalPointsAndOneOrderedSystemBatchWithoutPosting() throws {
         let sink = EventSink(), point = CGPoint(x: 310.5, y: 210.25)
         var target = PointerDestination(pid: 123456, window: 12345, origin: CGPoint(x: 125, y: 50))
         target.alignCursor = true
         let cases: [(InputAction, [CGEventType])] = [
+            (.click(point, count: 2), [.mouseMoved, .leftMouseDown, .leftMouseUp]),
             (.click(point, count: 1), [.mouseMoved, .leftMouseDown, .leftMouseUp]),
             (.rightClick(point), [.mouseMoved, .rightMouseDown, .rightMouseUp]),
             (.move(point), [.mouseMoved])

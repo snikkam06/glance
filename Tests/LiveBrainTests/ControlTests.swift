@@ -335,6 +335,56 @@ import SkySteerCore
         XCTAssertEqual(sink.actions.count, 2)
     }
 
+    func testDelayedConfirmationAllowsOneMoreReadOnlyLook() async {
+        let source = frames
+        let brain = start([["click 20 20", "done"], ["finish unverified pending"], ["done Saved"]]) { call in
+            if call == 2 { source.latest = makeFrame(id: 2, signature: Array(repeating: 180, count: 2560)) }
+        }
+        brain.submit("Save it")
+        await ended(brain)
+        XCTAssertEqual(ends.last?.kind, .finished)
+        XCTAssertEqual(server.count, 3)
+        XCTAssertEqual(sink.actions.count, 1)
+        if server.count == 3 { XCTAssertTrue(server.text(2).contains("Read only")) }
+    }
+
+    func testDelayedVerificationNeverRetriesTheAction() async {
+        let source = frames
+        let brain = start([["click 20 20", "done"], ["finish unverified pending"], ["click 20 20"]]) { call in
+            if call == 2 { source.latest = makeFrame(id: 2, signature: Array(repeating: 180, count: 2560)) }
+        }
+        brain.submit("Save it")
+        await ended(brain)
+        XCTAssertEqual(ends.last?.kind, .finishedUnverified)
+        XCTAssertEqual(server.count, 3)
+        XCTAssertEqual(sink.actions.count, 1)
+    }
+
+    func testResultRegionRequiresNewLocalizedEvidence() {
+        let before = makeFrame(id: 1, signature: Self.calm)
+        var changed = Self.calm
+        for i in 0..<6 { changed[i] = 180 }
+        XCTAssertNotNil(makeFrame(id: 2, signature: changed).resultRegion(since: before))
+        XCTAssertNil(makeFrame(id: 1, signature: changed).resultRegion(since: before))
+        XCTAssertNil(makeFrame(id: 2, signature: Self.calm).resultRegion(since: before))
+        XCTAssertNil(makeFrame(id: 2, signature: Array(repeating: 180, count: 2560)).resultRegion(since: before))
+    }
+
+    func testLongPassageRunsAsCheckedTypeLines() async {
+        let text = String(repeating: "ab ", count: 720)
+        let brain = start([["type " + text], ["done"]])
+        brain.submit("Write the passage")
+        await ended(brain)
+        XCTAssertTrue(server.instructions(0).contains("900 characters"))
+        let sent = sink.actions.compactMap { action -> String? in
+            if case .text(let piece) = action { return piece }
+            return nil
+        }
+        XCTAssertEqual(sent.joined().count, text.count)
+        XCTAssertTrue(sent.joined() == text)
+        XCTAssertEqual(ends.last?.kind, .finished)
+    }
+
     func testAResultThatCannotBeSeenIsNotShownAsDone() async {
         let brain = start([["click 20 20", "done"], ["finish unverified no sign of it"]])
         brain.submit("Send it")

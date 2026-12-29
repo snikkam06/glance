@@ -555,6 +555,33 @@ import SkySteerCore
 
     // MARK: Typing after a click
 
+    func testDelayedClickFocusStillTargetsTheOriginalField() async throws {
+        let clicked = field()
+        desktop.targets = [clicked]
+        try await perform("click 100 60")
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(380))
+            self.desktop.focused = clicked
+        }
+        let refused = try await perform("type hello")
+        XCTAssertNil(refused)
+        XCTAssertEqual(sink.actions.last, .text("hello"))
+    }
+
+    func testTransientLaunchPanelMustDisappearBeforeKeyboardInput() async throws {
+        let windows = desktop.windowList
+        try await perform("open_app Editor")
+        desktop.windowList.insert(popup(layer: 0, pid: 42), at: 0)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            XCTAssertTrue(self.sink.actions.isEmpty)
+            self.desktop.windowList = windows
+        }
+        let refusal = try await perform("key cmd+l", windows: windows)
+        XCTAssertNil(refusal)
+        XCTAssertEqual(sink.actions, [.key(try XCTUnwrap(KeyChord("cmd+l")))])
+    }
+
     func testTypingWaitsForTheClickedFieldToTakeFocus() async throws {
         let clicked = field()
         desktop.targets = [clicked]

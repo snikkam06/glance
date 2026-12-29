@@ -62,6 +62,7 @@ struct VoiceTestView: View {
     static func window() -> NSWindow {
         let window = NSWindow(contentViewController: NSHostingController(rootView: VoiceTestView()))
         window.title = "Test My Voice"
+        CapturePrivacy.apply(to: window)
         window.center()
         window.makeKeyAndOrderFront(nil)
         return window

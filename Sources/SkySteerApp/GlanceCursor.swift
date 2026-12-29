@@ -240,6 +240,7 @@ struct GlanceGlyph: View {
     private var motion: GlanceMotion?
     private var timer: Timer?
     private var following = false
+    private var hiddenByUser = false
     private var lastMouseTarget: CGPoint?
     private var guideTip: (point: CGPoint, flipX: Bool, flipY: Bool)?
     private var lastDraw = -Double.infinity
@@ -262,6 +263,7 @@ struct GlanceGlyph: View {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.animationBehavior = .none
         panel.setAccessibilityElement(false)
+        CapturePrivacy.apply(to: panel)
         host = NSHostingView(rootView: GlanceGlyph(pose: .init(tip: .zero), palette: .calm))
         host.sizingOptions = []
         host.frame = CGRect(origin: .zero, size: size)
@@ -340,7 +342,17 @@ struct GlanceGlyph: View {
         panel.orderOut(nil)
     }
 
+    /// Hides or restores the pointer without discarding its current flight or follow state.
+    func setHidden(_ hidden: Bool, restoreMotion: Bool = true) {
+        guard hiddenByUser != hidden else { return }
+        hiddenByUser = hidden
+        if hidden { panel.orderOut(nil) }
+        else if restoreMotion { draw() }
+        else { hide() }
+    }
+
     private func draw(tick: Bool = false) {
+        guard !hiddenByUser else { return }
         let time = now
         var moved = false
         guard let screen = NSScreen.screens.first else { return hide() }

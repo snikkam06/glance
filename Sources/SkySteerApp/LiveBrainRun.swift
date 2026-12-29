@@ -158,6 +158,9 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             UserDefaults.standard.bool(forKey: "adaptiveReasoning")
         options.liveMode = config.offersLiveMode &&
             (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
+        options.humanizeInput = CompatibilitySettings.humanizesInput
+        options.typingWPM = { CompatibilitySettings.typingWPM }
+        options.pointerSpeed = { CompatibilitySettings.pointerSpeed }
         let actWhileSpeaking: @Sendable () -> Bool = {
             config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
         }
@@ -180,7 +183,8 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             await screen.stop()
             throw error
         }
-        let sink = EventSink(application: application, displayID: displayID), log = try? LiveRunLog()
+        let sink = EventSink(application: application, displayID: displayID, humanizeInput: options.humanizeInput),
+            log = try? LiveRunLog()
         let recorder = SessionRecorder(toggle: recording, trace: log?.path, build: BuildInfo.revision, model: config.model)
         let connect: (@Sendable () throws -> any ResponsesChannel)?
         if config.provider.usesWebSocket {

@@ -3,7 +3,7 @@ import Foundation
 public enum Rejection: String, Error, Sendable, Codable, CaseIterable {
     case staleTarget, windowChanged, focusChanged, streamStalled, displayChanged
     case outOfBounds, ownWindow, secureField, blockedApp, blockedKey, invalid
-    case superseded, inputFailed, partialInput, unknownTarget, unavailable, modelFailed
+    case superseded, inputFailed, modifierConflict, partialInput, unknownTarget, unavailable, modelFailed
     case maxTurns, noProgress, timeout, cancelled, listeningLost
     /// The user opened the task field while a task was running.
     case typing
@@ -43,6 +43,7 @@ public enum Rejection: String, Error, Sendable, Codable, CaseIterable {
         case .blockedKey: return "This shortcut is disabled."
         case .invalid: return "The command was invalid."
         case .superseded: return "A new instruction replaced this task."
+        case .modifierConflict: return "A keyboard modifier conflicts with this input."
         case .inputFailed: return "The input could not be posted."
         case .partialInput: return "Only part of the input was sent. Check the result before retrying."
         case .unknownTarget: return "The target could not be verified."

@@ -1,6 +1,8 @@
 import AppKit
+import Combine
 import LiveBrain
 import Providers
+import SkySteerCore
 import SwiftUI
 
 @main
@@ -62,6 +64,8 @@ enum SkySteerMain {
     var hud: HUDPanelController?
     private var windows: [String: NSWindow] = [:]
     private var items: [Item: NSMenuItem] = [:]
+    private var privacyWatches: Set<AnyCancellable> = []
+    private var overlayHotkey: OverlayHotkey?
     private let activate: @MainActor () -> Void
     private let makeWindow: @MainActor (NSViewController) -> NSWindow
     private let openRecordings: () -> Void
@@ -88,13 +92,33 @@ enum SkySteerMain {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        CompatibilitySettings.migrateLegacyIfNeeded()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = VisiAvatar.menuBarImage()
         item.menu = makeMenu()
         statusItem = item
+        CapturePrivacy.apply(to: item.button?.window)
+        model.$mode.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateCapturePrivacy() }
+            .store(in: &privacyWatches)
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateCapturePrivacy() }
+            .store(in: &privacyWatches)
+        updateCapturePrivacy()
         hud = HUDPanelController(model: model, connect: { [weak self] in self?.showConnect() })
+        overlayHotkey = OverlayHotkey { [weak self] in self?.hud?.toggleOverlaysHidden() }
         model.restoreAccess()
         showConnect()
+    }
+
+    /// Screen-capture hiding leaves every Glance window out of other apps' shares where supported
+    /// and hides the menu-bar icon only while a session can be captured.
+    private func updateCapturePrivacy() {
+        CapturePrivacy.setMonitoring(CompatibilitySettings.hidesFromScreenCapture)
+        CapturePrivacy.refresh()
+        statusItem?.isVisible = !(CompatibilitySettings.hidesFromScreenCapture && model.mode == .live)
+        CapturePrivacy.apply(to: statusItem?.button?.window)
     }
 
     /// Opening the app from Finder while it runs. The visible-windows flag also counts the capsule, so it is ignored.
@@ -120,6 +144,8 @@ enum SkySteerMain {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        overlayHotkey?.stop()
+        CapturePrivacy.setMonitoring(false)
         model.endSession()
     }
 
@@ -224,6 +250,7 @@ enum SkySteerMain {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "skysteer-trace.json"
         panel.message = "Saves the times, action names and results of this one task. Nothing is uploaded."
+        CapturePrivacy.apply(to: panel)
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard answer == .OK, let url = panel.url else { return }
             do { try TraceHistory.export(task).write(to: url, options: .atomic) } catch {
@@ -233,14 +260,21 @@ enum SkySteerMain {
     }
 
     private func show(_ id: String, title: String, _ view: some View) {
-        activate()
+        // With natural input timing or screen-capture hiding on, opening Settings or History during
+        // a session must not steal focus from the task page. The window still comes forward for an explicit click.
+        let preserveTaskFocus = (CompatibilitySettings.humanizesInput || CompatibilitySettings.hidesFromScreenCapture)
+            && model.mode == .live
+        if !preserveTaskFocus { activate() }
         if let window = windows[id] {
+            CapturePrivacy.apply(to: window)
             if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
+            if preserveTaskFocus { window.orderFrontRegardless() }
+            else { window.makeKeyAndOrderFront(nil) }
             return
         }
         let host = NSHostingController(rootView: view)
         let window = makeWindow(host)
+        CapturePrivacy.apply(to: window)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.titlebarAppearsTransparent = true
@@ -251,7 +285,8 @@ enum SkySteerMain {
         window.identifier = NSUserInterfaceItemIdentifier(id)
         window.delegate = self
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        if preserveTaskFocus { window.orderFrontRegardless() }
+        else { window.makeKeyAndOrderFront(nil) }
         windows[id] = window
     }
 

@@ -540,6 +540,11 @@ struct PreferencesCard: View {
     @AppStorage("adaptiveReasoning") private var adaptiveReasoning = false
     @AppStorage("alignMenuPointer") private var alignMenuPointer = true
     @AppStorage("followMacPointer") private var followMacPointer = false
+    @AppStorage(CompatibilitySettings.screenCaptureKey) private var hideFromScreenCapture = false
+    @AppStorage(CompatibilitySettings.pointerSpeedKey) private var pointerSpeed = CompatibilitySettings.defaultPointerSpeed
+    @AppStorage(CompatibilitySettings.typingWPMKey) private var typingWPM = CompatibilitySettings.defaultWPM
+    @AppStorage(CompatibilitySettings.inputTimingKey) private var naturalInputTiming = false
+    @AppStorage(CompatibilitySettings.hideCursorDuringLiveSessionKey) private var hideCursorDuringLiveSession = false
 
     var body: some View {
         SettingsSection {
@@ -556,8 +561,68 @@ struct PreferencesCard: View {
                 .accessibilityHint("Opens the choice of keys.")
             }
             if choosing { choices }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: Theme.medium) {
+                        Label("Hide from screen capture", systemImage: "eye.slash").font(Theme.heading)
+                        Spacer(minLength: 0)
+                        Toggle("Hide Glance from screen capture", isOn: $hideFromScreenCapture)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Text("Where macOS supports it, Glance's windows and its menu-bar icon during Execute stay out of screen shares and recordings. Some ScreenCaptureKit apps may still include them.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                    HStack(spacing: Theme.medium) {
+                        Label("Natural input timing", systemImage: "keyboard").font(Theme.heading)
+                        Spacer(minLength: 0)
+                        Toggle("Natural input timing", isOn: $naturalInputTiming)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    if naturalInputTiming {
+                        Stepper(value: $typingWPM, in: CompatibilitySettings.typingRange, step: 5) {
+                            Text("Typing speed · \(CompatibilitySettings.boundedWPM(typingWPM)) WPM")
+                                .font(Theme.label).monospacedDigit()
+                        }
+                        .accessibilityHint("Adjust the target words per minute in steps of five.")
+                        let speed = CompatibilitySettings.boundedPointerSpeed(pointerSpeed)
+                        HStack(spacing: Theme.medium) {
+                            Text("Pointer speed").font(Theme.label)
+                            Slider(value: Binding(get: { speed }, set: { pointerSpeed = $0 }),
+                                   in: CompatibilitySettings.pointerSpeedRange, step: 10)
+                                .controlSize(.small)
+                                .accessibilityLabel("Pointer speed")
+                                .accessibilityValue("\(Int(speed.rounded())) percent")
+                            Text("\(Int(speed.rounded()))%")
+                                .font(Theme.label).monospacedDigit()
+                                .frame(width: 48, alignment: .trailing)
+                                .accessibilityHidden(true)
+                        }
+                        .help("Adjust travel speed before Full Desktop clicks. 100% is the default.")
+                    }
+                    Text("Types one character at a time without using the clipboard and holds clicks briefly. In Full Desktop, foreground clicks move the Mac pointer.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                    Text("Press ⌃⌥⌘H anywhere to hide or restore all Glance overlays instantly.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, Theme.small)
+            } label: {
+                Label("Screen capture & input", systemImage: "eye.slash").font(Theme.heading)
+            }
             if model.vision == .passed {
                 controlTarget
+                HStack(spacing: Theme.medium) {
+                    Text("Pointer animation").font(Theme.heading)
+                    Spacer(minLength: 0)
+                    Toggle("Pointer animation", isOn: Binding(
+                        get: { !hideCursorDuringLiveSession },
+                        set: { hideCursorDuringLiveSession = !$0 }
+                    )).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+                .help("Show Glance’s animated pointer during Execute. This does not change the Mac pointer or where clicks go.")
                 if model.hasLive, model.selectedApplication != nil {
                     DisclosureGroup("App preview") {
                         TimelineView(.periodic(from: .now, by: 0.2)) { _ in
@@ -614,6 +679,10 @@ struct PreferencesCard: View {
             }
         }
         .onChange(of: keys.down) { _, key in if choosing, let key { choose(key) } }
+        .onChange(of: hideFromScreenCapture) { _, enabled in
+            CapturePrivacy.setMonitoring(enabled)
+            CapturePrivacy.refresh()
+        }
     }
 
     @State private var apps: [NSRunningApplication] = []
@@ -633,6 +702,7 @@ struct PreferencesCard: View {
                 if selected == nil {
                     Toggle("Use Mac pointer for desktop menus", isOn: $alignMenuPointer)
                     Toggle("Follow my pointer between tasks", isOn: $followMacPointer)
+                        .disabled(hideCursorDuringLiveSession)
                 }
                 Section("Independent control") {
                     ForEach(apps, id: \.processIdentifier) { app in
