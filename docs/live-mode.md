@@ -48,7 +48,7 @@ A task that runs without trouble sends no additional request and waits no longer
 
 ## What leaves the Mac
 
-Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account, to Google through the Antigravity CLI when you select Gemini, or to Anthropic when you select Claude, through Claude Code with a plan and directly with an API key. The connection carries image requests. There is no continuous video upload. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
+Selected screenshots and text are sent to OpenAI through the signed-in ChatGPT account, to Google through the Antigravity CLI when you select Gemini, or to Anthropic when you select Claude, through Claude Code with a plan and directly with an API key. The connection carries image requests. There is no continuous video or sound upload. A task that needs [sound or video](#sound-and-video) can send one stretch of it to OpenAI. Normal action images have a 1280-pixel long edge. The model can request a native-resolution crop. After a menu step or a shortcut at the pointer, Glance can include a close-up of the changed area or nearby controls automatically. Read-only voice previews use a smaller overview when it reduces the encoded size.
 
 Act while speaking can use up to two preview updates per utterance. With ChatGPT, an updated transcript can steer an in-flight preview while the same screen is still visible. With Gemini and Claude, it replaces the preview. The preview cannot send clicks or keys. Some navigation can already have happened locally by the time you correct a phrase. Press **Esc** to interrupt. A correction cannot undo input sent before speech was detected.
 
@@ -69,6 +69,24 @@ When you explicitly ask to open an app first in a larger task, Live Mode in **Fu
 - If the result remains unclear after Glance has looked again by itself, the capsule shows why it paused and offers **Continue**. Check what actually happened before continuing. You can also give a correction or use **Stop** to clear the task. A run that cannot make progress, encounters a safety block or loses access may still need your help.
 
 Effort never goes below your selection or above what the model offers. Briefs and critiques travel with task requests. They stay out of diagnostic traces and can appear in opt-in session recordings. Stop discards the task context.
+
+## Sound and video
+
+The models that operate the Mac see still images and cannot hear. For the rare task that needs more, such as writing down what a clip says or finding when something happens in a video, the model can write `listen` with a length, `audio` or `video`, and a question. The same capture that brings the screen then brings what the Mac plays, starting with the click that began it, for up to three minutes. It ends early once the sound stops.
+
+Glance sends that stretch once to **GPT-6.3 Astra**, the only model OpenAI lets take sound in the Responses API. For a video it adds up to 40 pictures of the screen, each only if the screen has changed. Astra answers the question in text and is not part of the task otherwise. The model you chose goes on with the answer. If nothing was playing, nothing is sent.
+
+**On your ChatGPT plan.** Install [Codex CLI](https://developers.openai.com/codex/cli) and sign in with `codex login`. OpenAI [takes no audio](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) with the ChatGPT sign-in of Glance itself, but does from Codex. Glance starts Codex for each question, without tools and whatever your Codex settings allow, and Codex saves nothing. It counts toward your Codex usage, also when Gemini or Claude runs the task. OpenAI does not describe this use of Codex, so it could change.
+
+**With an OpenAI API key.** Tasks that run on your key use it for sound too. Without Codex you can add a key under **Hear this Mac** in Settings after **Check Model**, for sound alone. It costs about one cent for each minute of sound plus pictures and the answer. Glance never changes from your plan to a key during a session.
+
+With neither, your model is not told about `listen`, and no sound is kept. Your microphone is never part of it.
+
+- One instruction can listen at most 12 times. Something longer than three minutes has to be paused and played on.
+- Pictures are samples, at most one a second, so very fast motion can be missed.
+- Sound that is only shown as muted in a player cannot be heard. The volume of the Mac does not matter.
+
+To check that it works, run the signed app with `--check-hearing`. It plays one short system sound to test the capture and sends a synthesized sentence and a generated picture to Astra twice. This uses a little of your plan, or a few cents with a key.
 
 ## Measurements
 

@@ -6,6 +6,8 @@ import Security
 enum KeyStore: CredentialStore { static let account = "OpenAI API key" }
 /// The same for a pasted Anthropic key.
 enum ClaudeKeyStore: CredentialStore { static let account = "Anthropic API key" }
+/// An OpenAI key for questions about sound only, so it can never pay for a task.
+enum HearingKeyStore: CredentialStore { static let account = "OpenAI API key for sound" }
 enum PlanStore: CredentialStore { static let account = "ChatGPT subscription" }
 
 protocol CredentialStore { static var account: String { get } }

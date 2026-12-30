@@ -1,3 +1,4 @@
+import LiveBrain
 import Providers
 import SwiftUI
 import XCTest
@@ -52,13 +53,33 @@ import XCTest
     }
 
     func testSubscriptionSetupWithLocalVoice() async throws {
-        let model = AppModel(backend: FakeBackend(grants: .executeAndTalk))
+        let backend = FakeBackend(grants: .executeAndTalk), model = AppModel(backend: backend)
         model.draft.plan = true
         await model.refreshPermissions()
         try draw(model, "subscription")
         model.catalog = [PlanModel(slug: model.draft.model, display_name: "GPT-6.1 Terra", visibility: "list")]
         model.draft.connected = true
         try draw(model, "connected")
+        await model.verifyModel()
+        XCTAssertEqual(model.vision, .passed)
+        try draw(model, "connected-ready")
+        await model.saveHearingKey("sk-sound") { _ in }
+        try draw(model, "connected-hears")
+        for provider in [ProviderChoice.antigravity, .claude] {
+            model.draft.provider = provider
+            try draw(model, "hears-\(provider)")
+        }
+        model.forgetHearingKey()
+        for status in [CodexEars.Status.ready, .signedOut] {
+            backend.codex = status
+            await model.checkCodex()
+            for provider in [ProviderChoice.openAI, .antigravity, .claude] {
+                model.draft.provider = provider
+                model.draft.connected = true
+                await model.verifyModel()
+                try draw(model, "codex-\(status)-\(provider)")
+            }
+        }
     }
 
     func testDrawsEachModelWithItsEfforts() async throws {

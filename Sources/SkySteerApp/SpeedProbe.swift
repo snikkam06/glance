@@ -60,6 +60,12 @@ enum SpeedProbe {
     }
 
     static func checkSocket() async -> String {
+        if CommandLine.arguments.contains("--check-hearing") {
+            let status = await CodexEars().status()
+            if status == .ready { return await HearingCheck.run(key: nil) }
+            guard let key = HearingKeyStore.load() else { return "Codex: \(status.help ?? "")." }
+            return await HearingCheck.run(key: key)
+        }
         guard signIn() else { return "Sign in to ChatGPT first." }
         defer { PlanAccess.shared.replace(nil) }
         let config = planConfig()

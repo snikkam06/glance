@@ -195,6 +195,7 @@ extension LiveCommand {
         case .move(let x, let y), .hold(let x, let y), .release(let x, let y): return ["x": x, "y": y]
         case .inspect(let region):
             return region.map { ["x": $0.minX, "y": $0.minY, "w": $0.width, "h": $0.height] } ?? [:]
+        case .listen(let seconds, let medium, let question): return ["seconds": seconds, "kind": medium.rawValue, "question": question]
         case .askUser(let question): return ["question": question]
         case .note(let text), .rewriteNotes(let text): return ["text": text]
         case .figure(let parts):

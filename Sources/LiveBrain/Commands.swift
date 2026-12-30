@@ -7,6 +7,7 @@ public enum LiveCommand: Equatable, Sendable {
     public enum Click: String, Sendable, CaseIterable { case left, right, double }
     public enum Direction: String, Sendable, CaseIterable { case up, down }
     public enum Finish: String, Sendable, CaseIterable { case unverified, stuck }
+    public enum Medium: String, Sendable, CaseIterable { case audio, video }
     case click(x: Double, y: Double, Click)
     case drag(x: Double, y: Double, toX: Double, toY: Double)
     case scroll(x: Double, y: Double, Direction, amount: Int)
@@ -20,6 +21,8 @@ public enum LiveCommand: Equatable, Sendable {
     case listApps
     /// Nil asks for the whole screen.
     case inspect(CGRect?)
+    /// Has a question about what the Mac plays answered by a model that can hear. See `Hearing`.
+    case listen(seconds: Int, Medium, question: String)
     case askUser(String)
     /// Kept for the rest of the task and sent with every request: earlier images are not.
     case note(String)
@@ -130,7 +133,12 @@ struct CommandSpec {
               + "It ends the task at once and nothing after it runs. Not for cancelling something inside an app, such as a Cancel "
               + "button, an order or a meeting: that is ordinary work. Not for words that only mention or quote stopping, or that "
               + "are text to type.", params: []),
+        listen,
     ]
+    /// Only offered to a task that has someone to ask, so it is not in the list every prompt carries.
+    static let listen = CommandSpec(name: "listen", help: "Have a question answered about what this Mac plays. Last line of a reply.", params: [
+        .init(name: "seconds", kind: .number, help: ""), .init(name: "kind", kind: .word(LiveCommand.Medium.allCases.map(\.rawValue)), help: ""),
+        .init(name: "question", kind: .rest, help: "")])
     private static let xy = [Param(name: "x", kind: .number, help: "Image pixels from the left."),
                              Param(name: "y", kind: .number, help: "Image pixels from the top.")]
 
@@ -218,6 +226,9 @@ extension Step {
         case "inspect":
             command = .inspect(arguments["x"] == nil ? nil : CGRect(x: try number("x"), y: try number("y"),
                                                                     width: try number("w"), height: try number("h")))
+        case "listen":
+            command = .listen(seconds: Int(min(Double(Hearing.maxSeconds), max(1, try number("seconds")))), try word("kind"),
+                              question: try text("question"))
         case "ask_user": command = .askUser(try text("question"))
         case "note": command = .note(try text("text"))
         case "notes_rewrite": command = .rewriteNotes(try text("text"))
@@ -404,7 +415,7 @@ extension Step {
             // Two numbers outside the picture were the start of the reply, not a point.
             let point = space.pointToPixels(at, imageSize: imageSize)
             converted = .answer(point == nil ? "\(Self.number(at.x)) \(Self.number(at.y)) \(text)" : text, at: point)
-        case .type, .key, .openApp, .wait, .listApps, .inspect(nil), .askUser, .note, .rewriteNotes, .figure, .answer(_, nil), .done, .finish, .cancelCurrentTask:
+        case .type, .key, .openApp, .wait, .listApps, .inspect(nil), .listen, .askUser, .note, .rewriteNotes, .figure, .answer(_, nil), .done, .finish, .cancelCurrentTask:
             converted = command
         }
         return Step(name: name, command: converted)
@@ -482,7 +493,7 @@ extension Step {
         case .wait: return "wait"
         case .done: return "done"
         case .move: return "move"
-        case .hold, .release, .listApps, .inspect, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .finish, .cancelCurrentTask: return name
+        case .hold, .release, .listApps, .inspect, .listen, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .finish, .cancelCurrentTask: return name
         }
     }
 

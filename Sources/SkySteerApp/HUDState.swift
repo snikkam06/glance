@@ -93,6 +93,9 @@ struct HUDState: Equatable {
             set(reason.isStale ? .blocked : .planning, reason.userText)
         case .recovering:
             set(.blocked, event.note)
+        case .hearing:
+            // Not routine: sound leaves the Mac now, and it takes a while.
+            set(.checking, event.note)
         case .posted:
             set(.planning, event.verb.map { "Sent \($0). Looking again" }, routine: true)
             action = event.verb == "type" ? .typing : .working

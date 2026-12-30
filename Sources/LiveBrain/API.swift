@@ -27,6 +27,8 @@ public struct LiveOptions: Sendable {
     /// Whether the next request of a task goes on in the same Gemini conversation. Off, because Antigravity often takes
     /// seconds to answer there. Each request then carries the text of the task and the screens it has left.
     var continuesConversation = false
+    /// Whether the task may ask what the Mac plays. Set by `LiveBrain`, which knows whether there is anyone to ask.
+    var hears = false
     /// One process, one buffered reply and one command per request, as Check Model needs it.
     private(set) var isOneShot = false
     private var customBaseURL: String?
@@ -57,6 +59,12 @@ public struct LiveOptions: Sendable {
     var patience = 1.0
 
     public var profile: LiveProfile { isOneShot ? .local(coordinates: coordinates) : LiveProfile.forProvider(provider, coordinates: coordinates) }
+
+    func hearing(_ hears: Bool) -> LiveOptions {
+        var options = self
+        options.hears = hears
+        return options
+    }
 
     func oneShot() -> LiveOptions {
         var options = self
@@ -132,9 +140,8 @@ enum LiveAPI {
                  ["type": "input_image", "image_url": screen.dataURL, "detail": "high"]]
             }])
         }
-        var body: [String: Any] = ["model": options.model, "stream": true, "store": false, "instructions": LivePrompt.instructions,
+        var body: [String: Any] = ["model": options.model, "stream": true, "store": false, "instructions": LivePrompt.base(options),
                                    "input": memory + history + [words, screen].compactMap { $0 }, "reasoning": ["effort": options.effort]]
-        if options.liveMode { body["instructions"] = LivePrompt.live(options.promptVariant) }
         applyTier(options, to: &body)
         return body
     }
@@ -299,7 +306,7 @@ enum LiveAPI {
     }
 
     /// Streams one Responses API reply and hands over each complete line as soon as its newline arrives.
-    static func read(_ request: URLRequest, log: LiveRunLog?, session: URLSession = session, onFirst: @escaping @Sendable () -> Void,
+    static func read(_ request: URLRequest, log: LiveRunLog?, session: URLSession = session, reportsSpeed: Bool = true, onFirst: @escaping @Sendable () -> Void,
                      onLine: (String) -> Void) async throws {
         var sent: [String: Any] = ["transport": "http", "chained": false, "body_bytes": request.httpBody?.count ?? 0]
         if let host = request.url?.host { sent["host"] = host }
@@ -317,7 +324,7 @@ enum LiveAPI {
             try Task.checkCancellation()
             throw ProviderError.from(status: status, headers: headers(response), body: body)
         }
-        var reply = LiveReply()
+        var reply = LiveReply(reportsSpeed: reportsSpeed)
         for try await line in bytes.lines where line.hasPrefix("data:") {
             guard let event = (try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8))) as? [String: Any] else { continue }
             if try reply.take(event, log: log, onFirst: onFirst, onLine: onLine) { return }
@@ -434,6 +441,8 @@ enum LiveAPI {
 
 /// Follows the events of one reply, whichever connection brings them.
 struct LiveReply {
+    /// Whether Settings shows the speed this reply came at. Not for a request on the side to another model.
+    var reportsSpeed = true
     private var assembler = LiveLineAssembler()
     /// Some of the text is here, so the request must not be sent again.
     private(set) var hasOutput = false
@@ -474,7 +483,7 @@ struct LiveReply {
             hand(assembler.flush())
             id = response?["id"] as? String
             var fields = tokenFields(response)
-            ServiceSpeed.publish(response?["service_tier"] as? String)
+            if reportsSpeed { ServiceSpeed.publish(response?["service_tier"] as? String) }
             fields["tier"] = response?["service_tier"] as? String
             fields["effort"] = (response?["reasoning"] as? [String: Any])?["effort"] as? String
             log?.write("response_done", fields)

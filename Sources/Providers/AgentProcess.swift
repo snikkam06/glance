@@ -12,6 +12,8 @@ public struct AgentProgram: Sendable {
     var environment: [String: String] = [:]
     /// Written to the private folder before the start, by relative path.
     var files: [String: String] = [:]
+    /// The longest line it may write.
+    var maxLine = 4 << 20
 
     static func find(_ name: String, orElse help: String) throws -> String {
         let files = FileManager.default
@@ -27,6 +29,16 @@ public struct AgentProgram: Sendable {
         AgentProgram(locate: AgentProcess.locate,
                      arguments: ["acp", "--agent", AgentProcess.agentName, "--sandbox", "--disable-telemetry", "--log-file", "/dev/null"],
                      files: [".agents/agents/\(AgentProcess.agentName).md": AgentProcess.definition(instructions)])
+    }
+
+    /// The Codex CLI's app server. `CodexEars` turns off what an agent could do; this keeps the user's own additions out.
+    public static func codex() -> AgentProgram {
+        AgentProgram(locate: { try find("codex", orElse: "Install Codex CLI and run codex login.") },
+                     arguments: ["app-server", "-c", "notify=[]", "-c", "history.persistence=\"none\"", "-c", "analytics.enabled=false"],
+                     // Its log is a file.
+                     environment: ["RUST_LOG": "off"],
+                     // It repeats what it was sent, which can be minutes of sound and many pictures.
+                     maxLine: 64 << 20)
     }
 
     /// The Claude Code CLI in its documented streaming mode. It loads none of the user's settings, hooks, plugins, memory
@@ -49,7 +61,6 @@ public struct AgentProgram: Sendable {
 /// Its folder is private, holds nothing but what the program needs, and goes away with the process.
 public final class AgentProcess: AgentChannel, @unchecked Sendable {
     public static let agentName = "glance"
-    private static let maxLine = 4 << 20
 
     private let executable: String, root: URL, program: AgentProgram
     private let process = Process(), input = Pipe(), output = Pipe()
@@ -130,10 +141,10 @@ public final class AgentProcess: AgentChannel, @unchecked Sendable {
             _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             try process.run()
         }
-        reading.async { [output, inbox] in Self.read(output.fileHandleForReading, into: inbox) }
+        reading.async { [output, inbox, program] in Self.read(output.fileHandleForReading, into: inbox, maxLine: program.maxLine) }
     }
 
-    private static func read(_ handle: FileHandle, into inbox: AsyncThrowingStream<String, Error>.Continuation) {
+    private static func read(_ handle: FileHandle, into inbox: AsyncThrowingStream<String, Error>.Continuation, maxLine: Int) {
         let descriptor = handle.fileDescriptor
         var pending = Data(), chunk = [UInt8](repeating: 0, count: 65_536)
         while true {

@@ -1249,7 +1249,7 @@ struct PointerGlide {
             try post(.scroll(points[0], lines: direction == .down ? amount : -amount), run: run, destination: destination)
         case .key(let chord): try await press(.key(chord), run: run)
         case .type(let text): try await type(text, target: inspected.targets[0], run: run)
-        case .listApps, .inspect, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .done, .finish, .cancelCurrentTask: break // the brain's own
+        case .listApps, .inspect, .listen, .askUser, .note, .rewriteNotes, .draw, .figure, .answer, .done, .finish, .cancelCurrentTask: break // the brain's own
         }
     }
 

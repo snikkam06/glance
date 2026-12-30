@@ -21,6 +21,7 @@ struct ConnectView: View {
     @State private var geminiError: String?
     @State private var refreshGemini = 0
     @State private var typingModel = false
+    @AppStorage(LiveBrainRun.hearingSetting) private var hearMac = true
     @State private var preview: VisiState.Preview?
     @FocusState private var keyFocused: Bool
     @FocusState private var localFieldFocused: Bool
@@ -40,7 +41,8 @@ struct ConnectView: View {
                 .padding(.bottom, Theme.small)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 480)
+            // Where sound goes makes the footer a line longer.
+            .frame(maxHeight: hearMac && model.hears && !model.hearsOnTaskKey ? 460 : 480)
             .fixedSize(horizontal: false, vertical: true)
             footer
         }
@@ -290,7 +292,7 @@ struct ConnectView: View {
                         ForEach(model.catalog, id: \.slug) { Text($0.display_name).tag($0.slug) }
                     }.labelsHidden()
                 } else {
-                    Text("Uses your ChatGPT allowance. Audio stays on this Mac.").font(Theme.caption)
+                    Text("Uses your ChatGPT allowance. Your voice stays on this Mac.").font(Theme.caption)
                 }
             } else {
                 fieldLabel("Model")
@@ -455,19 +457,24 @@ struct ConnectView: View {
 
     private var footerDisclosure: LocalizedStringKey {
         let images = model.selectedApplication == nil ? "Screen images" : "Images of the selected app"
+        // Whoever starts Execute has to know that sound can leave the Mac, and to whom.
+        let hears = hearMac && model.hears
+        let sound = !hears ? "" : model.hearsOnTaskKey ? " If a task needs sound, what this Mac plays goes there too."
+            : model.codex == .ready ? " If a task needs sound, what this Mac plays goes to OpenAI through Codex."
+            : " If a task needs sound, what this Mac plays goes to OpenAI on your key for sound."
         switch model.draft.provider {
         case .openAI:
             if model.draft.plan {
-                return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. Audio stays on this Mac. \(images) and text go to OpenAI using your ChatGPT plan."
+                return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. Your voice stays on this Mac. \(images) and text go to OpenAI using your ChatGPT plan.\(sound)"
             }
-            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go to \(ProviderDraft.host), billed to your key."
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go to \(ProviderDraft.host), billed to your key.\(sound)"
         case .antigravity:
-            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Google and may be saved in Antigravity history."
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Your voice stays on this Mac. \(images) and text go to Google and may be saved in Antigravity history.\(sound)"
         case .claude:
             if model.draft.claudeKeyed {
-                return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to \(model.draft.destinationAddress), billed to your key."
+                return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Your voice stays on this Mac. \(images) and text go to \(model.draft.destinationAddress), billed to your key.\(sound)"
             }
-            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Audio stays on this Mac. \(images) and text go to Anthropic through Claude Code, using your Claude plan."
+            return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses. Your voice stays on this Mac. \(images) and text go to Anthropic through Claude Code, using your Claude plan.\(sound)"
         case .local:
             return "It clicks and types without asking, and can send, delete or buy. **Esc** pauses the task. \(images) and text go directly to http://\(model.draft.destinationAddress) on this Mac."
         }
@@ -648,7 +655,7 @@ struct PreferencesCard: View {
                     Text("Shares partial text and screens").font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     Toggle("Act while speaking", isOn: $incrementalVoice).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
-                .help("Start navigation early. \(model.draft.provider.company) can receive partial text and screen images. Audio stays on this Mac.")
+                .help("Start navigation early. \(model.draft.provider.company) can receive partial text and screen images. Your voice stays on this Mac.")
                 if model.draft.offersLiveMode {
                     Divider()
                     HStack {
@@ -663,6 +670,11 @@ struct PreferencesCard: View {
                         "Uses standard screen timing. Voice stays on this Mac.")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                     if liveMode { PerformanceSummary() }
+                }
+                // Like the other choices for Execute, so that connecting a model stays short.
+                if model.vision == .passed {
+                    Divider()
+                    HearingFields(model: model)
                 }
                 if model.draft.provider == .openAI, model.draft.plan {
                     Divider()

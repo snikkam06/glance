@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import LiveBrain
 import Providers
 import SkySteerCore
 @testable import SkySteerApp
@@ -93,6 +94,9 @@ extension [Permission: Bool] {
     var keychain: String?
     var claudeKeychain: String?
     private(set) var keyReads = 0
+    var hearingKey: String?
+    var codex = CodexEars.Status.missing
+    func codexStatus() async -> CodexEars.Status { codex }
     func savedKey(for provider: ProviderChoice) -> String? { keyReads += 1; return provider == .claude ? claudeKeychain : keychain }
     func saveKey(_ key: String, for provider: ProviderChoice) { if provider == .claude { claudeKeychain = key } else { keychain = key } }
     func deleteKey(for provider: ProviderChoice) { if provider == .claude { claudeKeychain = nil } else { keychain = nil } }

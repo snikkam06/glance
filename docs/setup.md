@@ -81,7 +81,7 @@ With animation on, enable **Settings → Work in → Follow my pointer between t
 
 - **Hands-free hears the room.** With music, a video or other people talking nearby, it can still take their words for an instruction; use the talk key there.
 - **A keychain prompt after each rebuild.** A build signed without an Apple team identity, as with `CODESIGN_IDENTITY=-`, counts as a new app to the keychain. Once you have saved a key, macOS asks for your login keychain password at the first launch after a rebuild, and Glance shows no window until you answer. **Always Allow** stops the prompt for that build.
-- **Voice requires on-device recognition.** If Apple Speech cannot transcribe on this Mac, use **Type a task**. Audio stays on the Mac.
+- **Voice requires on-device recognition.** If Apple Speech cannot transcribe on this Mac, use **Type a task**. Your voice stays on the Mac.
 
 ## Everyday controls
 

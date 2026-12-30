@@ -71,6 +71,8 @@ public struct LabEvent: Sendable {
         case request, firstDelta, command, rejected, avatar
         /// The task ran into something and goes on by itself. The note says how.
         case recovering
+        /// The task listens to what the Mac plays, or has it understood. The note says which.
+        case hearing
         case posted, waitStarted, waitEnded, stopped, finished, failed
         /// The model called the task done, but no action ran for it.
         case finishedWithoutAction

@@ -74,16 +74,20 @@ extension LiveRun {
     func sessionWillEnd() { stop() }
 }
 
+/// What answers questions about sound when the tasks do not run on an OpenAI key.
+enum HearingSource: Equatable { case codex, key(String) }
+
 struct LiveRequest {
     let config: ProviderConfig
     let recording: RecordingSwitch
     let talkKey: TalkKeySetting
     let application: NSRunningApplication?
+    let hearing: HearingSource?
     weak var capsule: LiveCapsule?
 
     init(config: ProviderConfig, recording: RecordingSwitch = RecordingSwitch(), talkKey: TalkKeySetting = TalkKeySetting(),
-         capsule: LiveCapsule? = nil, application: NSRunningApplication? = nil) {
-        self.application = application
+         capsule: LiveCapsule? = nil, application: NSRunningApplication? = nil, hearing: HearingSource? = nil) {
+        (self.application, self.hearing) = (application, hearing)
         (self.config, self.recording, self.talkKey, self.capsule) = (config, recording, talkKey, capsule)
     }
 }
@@ -128,6 +132,10 @@ struct LiveCallbacks {
     func savedKey(for provider: ProviderChoice) -> String?
     func saveKey(_ key: String, for provider: ProviderChoice)
     func deleteKey(for provider: ProviderChoice)
+    /// The key for questions about sound, kept apart from the ones for tasks.
+    var hearingKey: String? { get set }
+    /// Whether Codex can have sound understood on the user's ChatGPT plan.
+    func codexStatus() async -> CodexEars.Status
 }
 
 /// Every warm-up image the app sends goes through here. Each one costs money, so checking the model, starting a
@@ -229,6 +237,13 @@ enum WarmUp {
     func deleteKey(for provider: ProviderChoice) { store(provider).delete() }
     private func store(_ provider: ProviderChoice) -> CredentialStore.Type { provider == .claude ? ClaudeKeyStore.self : KeyStore.self }
 
+    var hearingKey: String? {
+        get { HearingKeyStore.load() }
+        set { if let newValue { HearingKeyStore.save(newValue) } else { HearingKeyStore.delete() } }
+    }
+
+    func codexStatus() async -> CodexEars.Status { await CodexEars().status() }
+
     func openSettings(for permission: Permission) {
         NSWorkspace.shared.open(Permissions.settingsURL(for: permission.access))
     }
@@ -251,6 +266,6 @@ enum WarmUp {
 
     func makeLive(_ request: LiveRequest, callbacks: LiveCallbacks) async throws -> LiveRun {
         try await LiveBrainRun.make(config: request.config, recording: request.recording, talkKey: request.talkKey,
-                                    capsule: request.capsule, application: request.application, callbacks: callbacks)
+                                    capsule: request.capsule, application: request.application, hearing: request.hearing, callbacks: callbacks)
     }
 }

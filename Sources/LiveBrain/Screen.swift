@@ -218,7 +218,8 @@ struct FocusReturn {
 }
 
 /// The chosen surface at up to 30 frames a second, so the result of a click is seen soon after it is drawn. Captured at native
-/// size and scaled to a long edge of 1280, without the pointer or Glance's own windows.
+/// size and scaled to a long edge of 1280, without the pointer or Glance's own windows. On request the same capture brings
+/// what the Mac plays, or with one app what that app plays. It never opens the microphone.
 public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var newest: LiveFrame?
@@ -237,13 +238,16 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
     private var observes = false
     private let originals = OriginalStore()
     private let onFailure: @Sendable () -> Void
+    /// The last seconds of sound. Empty unless the capture was started with it.
+    public let sound = SoundBuffer()
+    private let sounds = DispatchQueue(label: "skysteer.live.sound", qos: .userInitiated)
 
     public init(onFailure: @escaping @Sendable () -> Void) { self.onFailure = onFailure }
 
     public var latest: LiveFrame? { lock.withLock { newest } }
     public var checkedAt: Double { lock.withLock { checked } }
 
-    public func start(longEdge: CGFloat = 1280, fps: Int32 = 30, observe: Bool = false,
+    public func start(longEdge: CGFloat = 1280, fps: Int32 = 30, observe: Bool = false, sound hears: Bool = false,
                       application: NSRunningApplication? = nil, displayID: CGDirectDisplayID? = nil) async throws {
         observes = observe
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -273,18 +277,12 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
             let own = content.applications.filter { $0.processID == getpid() }
             filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
         }
-        let configuration = SCStreamConfiguration()
         let native = Self.nativeSize(points: geometry.display.size, scale: CGFloat(filter.pointPixelScale))
-        configuration.width = Int(native.width)
-        configuration.height = Int(native.height)
-        configuration.captureResolution = .best
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: fps)
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.showsCursor = false // otherwise every pointer move counts as a changed screen
-        // The stream draws into this many buffers: those we hold, the one being scaled, and two for it to go on with.
-        configuration.queueDepth = OriginalStore.limit + 3
-        let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        let configuration = Self.configuration(native, fps: fps)
+        let streaming = Self.configuration(native, fps: fps, sound: hears)
+        let stream = SCStream(filter: filter, configuration: streaming, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: samples)
+        if hears { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sounds) }
         let refresh: Refresh?
         if let application, let displayID {
             let bounds = geometry.display, width = configuration.width, height = configuration.height
@@ -311,6 +309,26 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
             try? await stream.stopCapture()
             throw Rejection.streamStalled
         }
+    }
+
+    static func configuration(_ size: CGSize, fps: Int32, sound: Bool = false) -> SCStreamConfiguration {
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(size.width)
+        configuration.height = Int(size.height)
+        configuration.captureResolution = .best
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: fps)
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.showsCursor = false // otherwise every pointer move counts as a changed screen
+        // The stream draws into this many buffers: those we hold, the one being scaled, and two for it to go on with.
+        configuration.queueDepth = OriginalStore.limit + 3
+        if sound {
+            configuration.capturesAudio = true
+            configuration.excludesCurrentProcessAudio = true
+            // Enough for speech, music and noises, and a third of the upload.
+            configuration.sampleRate = 16_000
+            configuration.channelCount = 1
+        }
+        return configuration
     }
 
     private var hasEnded: Bool { lock.withLock { ended } }
@@ -353,10 +371,15 @@ public final class LiveScreen: NSObject, LiveFrameSource, SCStreamOutput, SCStre
         refresh = nil
         defer { (source, newest, checked, ended) = (nil, nil, 0, true) }
         originals.releaseAll()
+        sound.clear()
         return source
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio {
+            if lock.withLock({ !ended && source === stream }) { sound.add(sample) }
+            return
+        }
         guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                           as? [[SCStreamFrameInfo: Any]])?.first,
               let status = (info[.status] as? Int).flatMap(SCFrameStatus.init) else { return }

@@ -11,7 +11,7 @@ enum SkySteerMain {
         AppDisplay.runOwnerIfRequested()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        if !Set(CommandLine.arguments).isDisjoint(with: ["--check-plan-socket", "--check-plan-steering", "--benchmark-plan", "--benchmark-prompts", "--benchmark-challenges"]) {
+        if !Set(CommandLine.arguments).isDisjoint(with: ["--check-plan-socket", "--check-plan-steering", "--benchmark-plan", "--benchmark-prompts", "--benchmark-challenges", "--check-hearing"]) {
             Task {
                 print(await SpeedProbe.checkSocket())
                 exit(0)
@@ -109,6 +109,8 @@ enum SkySteerMain {
         hud = HUDPanelController(model: model, connect: { [weak self] in self?.showConnect() })
         overlayHotkey = OverlayHotkey { [weak self] in self?.hud?.toggleOverlaysHidden() }
         model.restoreAccess()
+        model.loadHearingKey()
+        Task { await model.checkCodex() }
         showConnect()
     }
 

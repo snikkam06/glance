@@ -151,9 +151,26 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         return options
     }
 
+    static let hearingSetting = "hearMac"
+    static var hearingEnabled: Bool { UserDefaults.standard.object(forKey: hearingSetting) as? Bool ?? true }
+
+    /// How a session has its questions about sound answered, or nil when it cannot hear. The key that already pays for the
+    /// tasks takes sound too. Otherwise it is what the user has set up, which `AppModel` chooses.
+    static func hearing(config: ProviderConfig, enabled: Bool, source: HearingSource?, sound: SoundBuffer) -> Hearing? {
+        guard enabled, !config.provider.isLocal else { return nil }
+        if config.provider == .openAI, !config.usesSubscription {
+            return config.apiKey.map { Hearing(key: $0, sound: sound, sharesTaskKey: true) }
+        }
+        switch source {
+        case .codex: return Hearing(codex: CodexEars(), sound: sound, sharesTaskKey: config.provider == .openAI)
+        case .key(let key): return key.isEmpty ? nil : Hearing(key: key, sound: sound, sharesTaskKey: false)
+        case nil: return nil
+        }
+    }
+
     static func make(config: ProviderConfig, recording: RecordingSwitch = RecordingSwitch(),
                      talkKey: TalkKeySetting = TalkKeySetting(), capsule: LiveCapsule? = nil,
-                     application: NSRunningApplication? = nil,
+                     application: NSRunningApplication? = nil, hearing source: HearingSource? = nil,
                      callbacks: LiveCallbacks) async throws -> LiveBrainRun {
         let key = config.apiKey ?? ""
         if config.provider.requiresKey, key.isEmpty { throw Rejection.unavailable }
@@ -171,6 +188,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
             config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
         }
         options.previews = actWhileSpeaking()
+        let hearing = hearing(config: config, enabled: hearingEnabled, source: source, sound: screen.sound)
         let workspace: IndependentWorkspace?
         if let application { workspace = try await IndependentWorkspace.open(application: application) }
         else { workspace = nil }
@@ -178,7 +196,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         do {
             try await withTaskCancellationHandler {
                 try Task.checkCancellation()
-                try await screen.start(observe: options.liveMode, application: application, displayID: displayID)
+                try await screen.start(observe: options.liveMode, sound: hearing != nil, application: application, displayID: displayID)
                 try Task.checkCancellation()
             } onCancel: {
                 gate.close()
@@ -202,6 +220,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         let brain = LiveBrain(options: options, key: key, frames: screen, desktop: desktop,
                               sink: sink, gate: gate, log: log, onEvent: callbacks.onEvent,
                               connect: connect, recorder: recorder, performance: options.liveMode ? .shared : nil,
+                              hearing: hearing,
                               agent: { try AgentProcess(provider: config.provider, model: config.model, thinking: config.thinking,
                                                        instructions: $0) })
         let box = WeakBrain(brain)

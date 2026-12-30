@@ -284,6 +284,13 @@ enum TraceText {
             case "stuck_pushed_back": add(event, "Said it was stuck; asked to try another way" + (event.word("effort").map { ", effort \($0)" } ?? ""))
             case "task_recovered": add(event, "Went on by itself: \(reason)")
             case "looked_closer": add(event, "Looked at a part of the screen closely")
+            case "listen_started": add(event, "Listened to what this Mac plays")
+            case "listen_ended":
+                if event.word("reason") != nil { add(event, "Heard nothing, so nothing was sent") } else {
+                    let pictures = Int(event.number("pictures") ?? 0)
+                    add(event, "Asked GPT-6.3 Astra about \(seconds(event.number("audio_ms") ?? 0)) of sound"
+                        + (pictures > 0 ? " and \(pictures) picture\(pictures == 1 ? "" : "s")" : ""))
+                }
             case "note_kept": add(event, "Noted what it read")
             case "task_ended": add(event, outcome(task))
             case "task_stopped" where task.isOlderLog, "done_without_action" where task.isOlderLog: add(event, outcome(task))

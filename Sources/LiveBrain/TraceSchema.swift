@@ -26,6 +26,8 @@ enum TraceSchema {
         "stuck_pushed_back",
         // The task went on by itself instead of waiting for Continue, with `reason` and how often so far.
         "task_recovered",
+        // The task listened to what the Mac plays: how much there was and how many pictures went along.
+        "listen_started", "listen_ended",
     ]
 
     /// Moments on the monotonic clock. An export gives them relative to the start of the task.
@@ -36,6 +38,7 @@ enum TraceSchema {
         // Of the capture behind a request, and of an agent process.
         "capture_ms", "picture_ms", "process_ms", "initialize_ms", "session_ms", "dispatch_ms", "thought_tokens", "tokens_per_s",
         "alive_ms", "idle_ms", "requests", "earlier_screens", "pushbacks", "recoveries",
+        "audio_ms", "pictures",
     ]
     /// Needed to sort lines into tasks. Never exported.
     static let links: Set<String> = ["task", "request", "utterance", "wall_ms"]
@@ -66,13 +69,15 @@ enum TraceSchema {
         "idle", "age", "session_ended", "abandoned", "replaced",
         // Why a reply had nothing to run.
         "empty_reply", "text_only", "no_command",
+        // Why nobody was asked what the Mac plays.
+        "no_sound",
     ])
     static let words: [String: Set<String>] = [
         "state": Set(ActionRecord.State.allCases.map(\.rawValue)),
         "event": events, "brain": ["live"], "name": Set(CommandSpec.all.map(\.name)).union(["open_site"]),
         "reason": reasons, "outcome": outcomes,
         "failure": failures, "transport": ["ws", "http", "acp", "cli"], "host": ["api.openai.com", "127.0.0.1", "antigravity", "anthropic", "api.anthropic.com"],
-        "phase": ["direct", "planning", "working", "reviewing", "checkpoint", "recovery", "verification"],
+        "phase": ["direct", "planning", "working", "reviewing", "checkpoint", "recovery", "verification", "listening"],
         "sent_tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale", "omitted"],
         // The tier the server says it used.
         "tier": ["auto", "default", "fast", "ultrafast", "flex", "priority", "scale"],

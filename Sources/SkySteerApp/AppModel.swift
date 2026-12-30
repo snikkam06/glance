@@ -139,6 +139,64 @@ import SkySteerCore
         }
     }
 
+    // MARK: Hearing
+
+    enum HearingKey: Equatable { case none, checking, saved, failed(String) }
+    /// The OpenAI key for questions about sound, for a Mac without Codex. It is billed apart from any plan and exists only
+    /// because the user has added it for this.
+    @Published private(set) var hearingKey = HearingKey.none
+    private var hearingCheck = 0
+    /// Whether Codex can have sound understood on the user's ChatGPT plan. Nil until it is known.
+    @Published private(set) var codex: CodexEars.Status?
+    @Published private(set) var checkingCodex = false
+
+    /// Whether a task with these settings could send sound, and whose bill it is on.
+    var hears: Bool {
+        LiveBrainRun.hearingEnabled && draft.provider != .local && (hearsOnTaskKey || codex == .ready || hearingKey == .saved)
+    }
+    /// The user already pays for tasks with an OpenAI key, which takes sound too.
+    var hearsOnTaskKey: Bool { draft.provider == .openAI && !draft.plan }
+
+    /// Reads the Keychain, so only for a session that starts. The plan before a key, and never a key because the plan has failed: that would bill the user unasked.
+    var hearingSource: HearingSource? {
+        if hearsOnTaskKey { return nil }
+        if codex == .ready { return .codex }
+        return hearingKey == .saved ? backend.hearingKey.map(HearingSource.key) : nil
+    }
+
+    /// Asks Codex about itself. No model gets a request.
+    func checkCodex() async {
+        guard !checkingCodex else { return }
+        checkingCodex = true
+        codex = await backend.codexStatus()
+        checkingCodex = false
+    }
+
+    func loadHearingKey() { hearingKey = backend.hearingKey == nil ? .none : .saved }
+
+    /// Saved once OpenAI says that the key may use Astra. Asking that costs nothing and sends no content.
+    func saveHearingKey(_ text: String, check: (String) async throws -> Void = Hearing.check) async {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, hearingKey != .checking else { return }
+        hearingCheck += 1
+        let request = hearingCheck
+        hearingKey = .checking
+        do {
+            try await check(key)
+            guard request == hearingCheck else { return }
+            backend.hearingKey = key
+            hearingKey = .saved
+        } catch {
+            if request == hearingCheck { hearingKey = .failed(Self.describe(error)) }
+        }
+    }
+
+    func forgetHearingKey() {
+        hearingCheck += 1
+        backend.hearingKey = nil
+        hearingKey = .none
+    }
+
     func usePlan(_ selected: Bool) {
         guard selected != draft.plan, !accountBusy else { return }
         UserDefaults.standard.set(selected ? "plan" : "key",forKey:"billing")
@@ -423,7 +481,8 @@ import SkySteerCore
             })
         do {
             let session = LiveRequest(config: config, recording: recording, talkKey: talkKeySetting,
-                                      capsule: capsule, application: selectedApplication)
+                                      capsule: capsule, application: selectedApplication,
+                                      hearing: hears ? hearingSource : nil)
             let start = Task { [backend] in
                 try Task.checkCancellation()
                 return try await backend.makeLive(session, callbacks: callbacks)

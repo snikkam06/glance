@@ -74,6 +74,8 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 
 **Screen capture & input** options in Settings can keep Glance's windows and menu-bar icon out of screen shares where supported and give synthetic typing and clicks natural, human-like pauses without using the clipboard. Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>H</kbd> anywhere to hide or restore all overlays. [How it works →](docs/screen-capture-and-input.md)
 
+**Hear this Mac** is for the rare task that needs sound or video. Your model can then have GPT-6.3 Astra listen to what the Mac plays and answer a question about it. It uses your ChatGPT plan through Codex CLI, or an OpenAI API key. Your microphone is never sent. [How it works →](docs/live-mode.md#sound-and-video)
+
 **On-device speech** uses Apple Speech for both push-to-talk and hands-free listening. If on-device recognition is unavailable, use typing. Optional local session recordings can contain screenshots and task content and are off by default.
 
 <details>

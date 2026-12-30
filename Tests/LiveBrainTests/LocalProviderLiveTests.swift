@@ -46,7 +46,8 @@ import XCTest
             "list_apps", "inspect", "note", "notes_rewrite", "draw", "figure", "answer", "ask_user", "done", "finish",
             "cancel_current_task",
         ]
-        XCTAssertEqual(options.profile.allowedCommands, expectedCommands)
+        // Allowed, but only described to a session that has someone to ask.
+        XCTAssertEqual(options.profile.allowedCommands, expectedCommands.union(["listen"]))
 
         let frame = makeFrame(id: 1)
         let body = LiveAPI.body(options: options, history: [["role": "user", "content": "Instruction: open notes"]],
@@ -67,6 +68,7 @@ import XCTest
         for command in expectedCommands {
             XCTAssertTrue(instructions.contains("\n\(command)"), "missing OpenAI command \(command)")
         }
+        XCTAssertFalse(instructions.contains("\nlisten"))
 
         let input = try XCTUnwrap(body["input"] as? [[String: Any]])
         XCTAssertEqual(input.count, 2)
