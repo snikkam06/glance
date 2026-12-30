@@ -94,8 +94,8 @@ import SkySteerCore
         let text = String(repeating: "abc DEF! ", count: 12)
         let outcome = await executor.perform(try Step(line: "type " + text), context)
         XCTAssertTrue(outcome.ran)
-        XCTAssertEqual(sink.actions.count, text.count)
-        XCTAssertTrue(sink.actions == text.map { .text(String($0)) })
+        XCTAssertGreaterThan(sink.actions.count, text.count, "long passages include corrected typos")
+        XCTAssertEqual(typedText(sink.actions), text)
     }
 
     func testStopDuringLongTypingLeavesOnlyTheSentPrefix() async throws {
@@ -111,7 +111,35 @@ import SkySteerCore
         }
         let outcome = await executor.perform(try Step(line: "type " + text), context)
         XCTAssertFalse(outcome.ran)
-        XCTAssertEqual(sink.actions, text.prefix(60).map { .text(String($0)) })
+        let field = typedText(sink.actions)
+        XCTAssertFalse(field.isEmpty)
+        // Stopping can interrupt between a mistyped key and its Backspace; otherwise the field is an exact prefix.
+        let prefix = String(text.prefix(field.count))
+        XCTAssertTrue(field == prefix || text.hasPrefix(String(field.dropLast())), "unexpected text: \(field)")
+    }
+
+    func testLongFormPlanCorrectsTyposAndNormalizesSpeed() {
+        let pieces = Executor.pieces(of: String(repeating: "The quick brown fox jumps. ", count: 8), humanized: true)
+        var typist = HumanTypist(seed: 11)
+        let plan = typist.plan(pieces, wpm: 100)
+        XCTAssertTrue(plan.steps.contains { if case .delete = $0.kind { return true } else { return false } })
+        XCTAssertTrue(plan.steps.contains { step in
+            if case .text = step.kind { return !step.countsAsTyped }
+            return false
+        })
+        var field = ""
+        for step in plan.steps {
+            switch step.kind {
+            case .text(let piece) where step.countsAsTyped: field += piece
+            case .text(let wrong): field += wrong
+            case .delete: field.removeLast()
+            }
+        }
+        XCTAssertEqual(field, pieces.joined())
+        let totalDwell = plan.steps.reduce(0) { $0 + 0.080 * $1.dwellScale }
+        let totalGaps = plan.steps.dropLast().reduce(0) { $0 + $1.gap }
+        let finalCount = Double(plan.steps.filter { $0.countsAsTyped }.count)
+        XCTAssertEqual(finalCount * 12 / (totalDwell + totalGaps), 100, accuracy: 0.1)
     }
 
     func testWPMBudgetIncludesHoldsAndVariedPauses() {
@@ -164,4 +192,18 @@ import SkySteerCore
         XCTAssertGreaterThan(afterSentence.initialPause(), 0.15)
         XCTAssertGreaterThan(letter, 0)
     }
+}
+
+private func typedText(_ actions: [InputAction]) -> String {
+    var field = ""
+    for action in actions {
+        switch action {
+        case .text(let piece): field += piece
+        case .key(let chord) where chord.key == "delete": if !field.isEmpty { field.removeLast() }
+        case .key(let chord) where chord.key == "return": field += "\n"
+        case .key(let chord) where chord.key == "tab": field += "\t"
+        default: XCTFail("unexpected action \(action)")
+        }
+    }
+    return field
 }

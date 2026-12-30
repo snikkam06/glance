@@ -438,7 +438,9 @@ struct StepContext {
     var retryingMenu = false
 }
 
-/// Timing only. Every prefix of a cancelled edit must match the requested text.
+/// Natural typing rhythm: keys stay down for a human dwell in the input sink;
+/// this decides the pause between them using bigram timing, hand alternation,
+/// short bursts, thinking pauses and, in long passages, corrected typos.
 struct HumanTypist {
     private var state: UInt64
     private var burstLeft = 0
@@ -456,6 +458,30 @@ struct HumanTypist {
         var map: [Character: Int] = [:]
         for character in "qwertasdfgzxcvb12345" { map[character] = 0 }
         for character in "yuiophjklnm67890" { map[character] = 1 }
+        return map
+    }()
+    private static let keyboardRows = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+    private static let typoNeighbors: [Character: [Character]] = {
+        var map: [Character: [Character]] = [:]
+        for (rowIndex, row) in keyboardRows.enumerated() {
+            let keys = Array(row)
+            for (index, key) in keys.enumerated() {
+                var neighbors: [Character] = []
+                if index > 0 { neighbors.append(keys[index - 1]) }
+                if index + 1 < keys.count { neighbors.append(keys[index + 1]) }
+                if rowIndex > 0 {
+                    let above = Array(keyboardRows[rowIndex - 1])
+                    let ratio = Double(index) / Double(max(1, keys.count - 1)) * Double(max(0, above.count - 1))
+                    neighbors.append(above[min(above.count - 1, max(0, Int(ratio.rounded())))])
+                }
+                if rowIndex + 1 < keyboardRows.count {
+                    let below = Array(keyboardRows[rowIndex + 1])
+                    let ratio = Double(index) / Double(max(1, keys.count - 1)) * Double(max(0, below.count - 1))
+                    neighbors.append(below[min(below.count - 1, max(0, Int(ratio.rounded())))])
+                }
+                map[key] = Array(Set(neighbors)).sorted { String($0) < String($1) }
+            }
+        }
         return map
     }()
     init(seed: UInt64 = UInt64.random(in: 1...UInt64.max)) {
@@ -493,7 +519,11 @@ struct HumanTypist {
         return (scale, gaps.map { $0 * scale })
     }
 
-    mutating func initialPause() -> Double { next(0.18...0.42) }
+    mutating func initialPause(characterCount: Int = 0) -> Double {
+        let base = next(0.22...0.55)
+        let comprehension = min(2.4, Double(max(0, characterCount)) * next(0.004...0.009))
+        return base + comprehension
+    }
 
     mutating func flight(after piece: String) -> Double {
         flight(after: piece, following: nil)
@@ -538,6 +568,103 @@ struct HumanTypist {
         return next(0.026...0.082)
     }
 
+    private static func hasTypoNeighbor(for piece: String) -> Bool {
+        guard piece.count == 1, let character = piece.first, character.isASCII else { return false }
+        return typoNeighbors[Character(character.lowercased())]?.isEmpty == false
+    }
+
+    private mutating func typoCharacter(for piece: String) -> Character? {
+        guard Self.hasTypoNeighbor(for: piece), let character = piece.first else { return nil }
+        let lower = Character(character.lowercased())
+        guard let neighbors = Self.typoNeighbors[lower], !neighbors.isEmpty else { return nil }
+        let wrong = neighbors[min(neighbors.count - 1, Int(unit() * Double(neighbors.count)))]
+        return character.isUppercase ? Character(wrong.uppercased()) : wrong
+    }
+
+    private mutating func dwellWeight(for piece: String, following: String?) -> Double {
+        if piece == "\n" || piece == "\t" { return next(0.95...1.10) }
+        if piece.count == 1, let character = piece.first {
+            if character.isUppercase || "!@#$%^&*()_+{}|:\"<>?~".contains(character) {
+                return next(1.02...1.16)
+            }
+            if ".!?,;:".contains(character) { return next(0.98...1.10) }
+            if let following, following.count == 1,
+               let a = Self.hands[Character(piece.lowercased())],
+               let b = Self.hands[Character(following.lowercased())], a == b {
+                return next(0.96...1.10)
+            }
+        }
+        return next(0.90...1.06)
+    }
+
+    /// Long passages include occasional adjacent-key typos followed by Backspace and the
+    /// correct key. Time is normalized over the final passage length so the observed
+    /// words per minute still matches the requested target.
+    mutating func plan(_ pieces: [String], wpm: Int) -> HumanTypingPlan {
+        guard !pieces.isEmpty else { return HumanTypingPlan(scale: 1, steps: []) }
+        var typoIndices: [Int] = []
+        if pieces.count >= 24 {
+            var lastTypo = -100
+            for index in pieces.indices where index - lastTypo >= 9 && Self.hasTypoNeighbor(for: pieces[index]) {
+                if unit() < 0.016 {
+                    typoIndices.append(index)
+                    lastTypo = index
+                }
+            }
+            if typoIndices.isEmpty, pieces.count >= 48 {
+                let middle = pieces.count / 2
+                if let index = (middle..<pieces.count).first(where: { Self.hasTypoNeighbor(for: pieces[$0]) })
+                    ?? (0..<middle).reversed().first(where: { Self.hasTypoNeighbor(for: pieces[$0]) }) {
+                    typoIndices.append(index)
+                }
+            }
+        }
+        let typos = Set(typoIndices)
+        struct Draft {
+            let kind: HumanTypingPlan.Step.Kind
+            let counts: Bool
+            var gap: Double
+            let dwell: Double
+        }
+        var drafts: [Draft] = []
+        for (index, piece) in pieces.enumerated() {
+            let nextPiece = index < pieces.count - 1 ? pieces[index + 1] : nil
+            if typos.contains(index), let wrong = typoCharacter(for: piece) {
+                drafts.append(Draft(kind: .text(String(wrong)), counts: false,
+                                    gap: next(0.075...0.165), dwell: next(0.92...1.08)))
+                drafts.append(Draft(kind: .delete, counts: false,
+                                    gap: next(0.035...0.085), dwell: next(0.90...1.05)))
+            }
+            let gap = index < pieces.count - 1 ? flight(after: piece, following: nextPiece) : 0
+            drafts.append(Draft(kind: .text(piece), counts: true, gap: gap,
+                                dwell: dwellWeight(for: piece, following: nextPiece)))
+        }
+        let pieceCount = Double(max(1, pieces.count))
+        let duration = 12 * pieceCount / Double(CompatibilitySettings.boundedWPM(wpm))
+        let rawGaps = drafts.dropLast().map(\.gap)
+        let dwellSum = drafts.reduce(0) { $0 + $1.dwell }
+        let denominator = dwellSum * 0.080 + rawGaps.reduce(0, +)
+        let scale = denominator > 0 ? duration / denominator : 1
+        let steps = drafts.enumerated().map { index, draft in
+            HumanTypingPlan.Step(kind: draft.kind, countsAsTyped: draft.counts,
+                                 gap: index < drafts.count - 1 ? draft.gap * scale : 0,
+                                 dwellScale: draft.dwell * scale)
+        }
+        return HumanTypingPlan(scale: scale, steps: steps)
+    }
+}
+
+/// One keystroke in a humanized typing plan. `gap` is the scaled pause after it.
+struct HumanTypingPlan: Sendable {
+    struct Step: Sendable, Equatable {
+        enum Kind: Sendable, Equatable { case text(String), delete }
+        let kind: Kind
+        let countsAsTyped: Bool
+        let gap: Double
+        let dwellScale: Double
+    }
+    let scale: Double
+    let steps: [Step]
 }
 
 /// One quadratic Bézier per click. Choose the bend once so successive frames
@@ -669,7 +796,7 @@ struct PointerGlide {
         try checkScope(context)
         if step.command.usesKeyboard { try await finishOpening(context) }
         if humanizeInput, case .type(let text) = step.command, !text.isEmpty {
-            let pause = humanTypist.initialPause()
+            let pause = humanTypist.initialPause(characterCount: text.count)
             try await humanPause(pause * 65 / Double(CompatibilitySettings.boundedWPM(typingWPM())))
             try checkScope(context)
         }
@@ -1203,7 +1330,9 @@ struct PointerGlide {
                let pointer = sink as? any SystemPointerSink, let start = pointer.pointerLocation,
                let path = PointerGlide(from: start, to: points[0], display: context.frame.geometry.display,
                                        speed: pointerSpeed()) {
-                try await glide(pointer, along: path, target: destination, context: context)
+                let menu = menuTarget || context.followingMenu || step.name == "menu"
+                try await glide(pointer, along: path, target: destination, context: context, quiet: menu)
+                try await humanPause(0.025...0.065)
                 try recheckClick(step, points, inspected, context)
             }
             switch kind {
@@ -1256,10 +1385,11 @@ struct PointerGlide {
         try user()
     }
 
-    /// Only the final click sends mouse events. Interpolate by elapsed time so a
-    /// delayed frame never queues a burst of moves or extends the whole flight.
+    /// Normal clicks send real mouseMoved events along the curve; native menus reposition
+    /// quietly so passing over rows cannot open or hover unrelated controls. Interpolate by
+    /// elapsed time so a delayed frame never queues a burst of moves or extends the flight.
     private func glide(_ pointer: any SystemPointerSink, along path: PointerGlide,
-                       target: PointerDestination, context: StepContext) async throws {
+                       target: PointerDestination, context: StepContext, quiet: Bool = false) async throws {
         let began = nowMs()
         var elapsed = 0.0
         while elapsed < path.durationMs {
@@ -1277,7 +1407,8 @@ struct PointerGlide {
             let t = min(1, elapsed / path.durationMs)
             let point = path.point(at: t)
             try gate.start(run: context.run, sink: pointer, revision: speechRevision) {
-                try pointer.positionPointer(at: point)
+                if quiet { try pointer.warpPointer(at: point) }
+                else { try pointer.positionPointer(at: point) }
             }
         }
     }
@@ -1372,11 +1503,39 @@ struct PointerGlide {
     }
 
     private func type(_ text: String, target: LiveTarget, run: Int) async throws {
+        struct TypeStep {
+            let value: String?
+            let action: InputAction
+            let counts: Bool
+            let gap: Double?
+            let dwellScale: Double
+        }
         let app = desktop.frontApp()?.pid, pieces = Self.pieces(of: text, humanized: humanizeInput)
-        let schedule = humanizeInput ? humanTypist.schedule(pieces, wpm: typingWPM()) : nil
-        var field = target.element, typed = 0
+        let steps: [TypeStep]
+        if humanizeInput {
+            let planned = humanTypist.plan(pieces, wpm: typingWPM())
+            steps = planned.steps.map { step in
+                switch step.kind {
+                case .text(let value):
+                    let action: InputAction = value == "\n" ? .key(KeyChord("return")!)
+                        : value == "\t" ? .key(KeyChord("tab")!) : .text(value)
+                    return TypeStep(value: value, action: action, counts: step.countsAsTyped,
+                                    gap: step.gap, dwellScale: step.dwellScale)
+                case .delete:
+                    return TypeStep(value: nil, action: .key(KeyChord("delete")!), counts: false,
+                                    gap: step.gap, dwellScale: step.dwellScale)
+                }
+            }
+        } else {
+            steps = pieces.map { piece in
+                let action: InputAction = piece == "\n" ? .key(KeyChord("return")!)
+                    : piece == "\t" ? .key(KeyChord("tab")!) : .text(piece)
+                return TypeStep(value: piece, action: action, counts: true, gap: nil, dwellScale: 1)
+            }
+        }
+        var field = target.element, typed = 0, pendingTypo = false
         do {
-            for (index, piece) in pieces.enumerated() {
+            for (index, step) in steps.enumerated() {
                 let checkedAt = nowMs()
                 try user()
                 if index > 0 { try desktop.checkApplicationKeyboard() }
@@ -1399,15 +1558,17 @@ struct PointerGlide {
                     field = now
                 }
                 let overhead = (nowMs() - checkedAt) / 1000
-                let action: InputAction = piece == "\n" ? .key(KeyChord("return")!)
-                    : piece == "\t" ? .key(KeyChord("tab")!) : .text(piece)
-                try await press(action, run: run, dwellScale: schedule?.scale ?? 1)
-                // A multiline edit must stay in the same document after Return.
-                if piece == "\t" || (piece == "\n" && field?.role != "AXTextArea") { field = nil }
-                typed += piece.count
-                if index < pieces.count - 1 {
-                    if let schedule {
-                        let gap = schedule.gaps[index]
+                try await press(step.action, run: run, dwellScale: step.dwellScale)
+                if let value = step.value {
+                    // A multiline edit must stay in the same document after Return.
+                    if value == "\t" || (value == "\n" && field?.role != "AXTextArea") { field = nil }
+                    if step.counts { typed += value.count; pendingTypo = false }
+                    else { pendingTypo = true }
+                } else if case .key(let chord) = step.action, chord.key == "delete" {
+                    pendingTypo = false
+                }
+                if index < steps.count - 1 {
+                    if let gap = step.gap {
                         // Account for focus checks without ever catching up in a burst.
                         try await humanPause(max(gap / 2, gap - overhead))
                     } else {
@@ -1416,11 +1577,12 @@ struct PointerGlide {
                 }
             }
         } catch {
-            guard typed > 0 else { throw error }
+            guard typed > 0 || pendingTypo else { throw error }
             // The model must know what is already in the field, or it types it twice.
             let refusal = error as? Refusal, rejection = error as? Rejection
+            let remainder = pendingTypo ? " plus one mistyped character" : ""
             throw Refusal(code: refusal?.code ?? rejection?.rawValue ?? "cancelled",
-                          message: "only the first \(typed) of \(text.count) characters were typed: "
+                          message: "only the first \(typed) of \(text.count) characters were typed\(remainder): "
                             + (refusal?.message ?? rejection?.text ?? "interrupted"),
                           reason: refusal?.reason ?? rejection ?? .cancelled)
         }

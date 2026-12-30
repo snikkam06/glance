@@ -125,10 +125,17 @@ package protocol PreparedInputSink: InputSink {
     func checkListening() throws
 }
 
-/// Position the desktop cursor without dispatching hover events along the path.
+/// Position the desktop cursor along a curved approach.
 package protocol SystemPointerSink: PreparedInputSink {
     var pointerLocation: CGPoint? { get }
+    /// Move the desktop pointer and deliver a real mouseMoved event.
     func positionPointer(at point: CGPoint) throws
+    /// Move the desktop pointer without dispatching hover events along native menus.
+    func warpPointer(at point: CGPoint) throws
+}
+
+package extension SystemPointerSink {
+    func warpPointer(at point: CGPoint) throws { try positionPointer(at: point) }
 }
 
 package extension PreparedInputSink {
