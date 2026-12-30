@@ -76,7 +76,17 @@ class HUDPanel: NSPanel {
     private let connect: () -> Void
     private let doneDisplayDuration: TimeInterval
     let state = HUDController()
+    private let glanceWindow: NSPanel?
     private var glance: GlanceCursor?
+
+    private func ensureCursor() -> GlanceCursor {
+        if let glance { return glance }
+        let cursor = GlanceCursor(colors: state.colors, window: glanceWindow)
+        cursor.setHidden(overlaysHidden)
+        glance = cursor
+        return cursor
+    }
+
     private var annotations: AnnotationPanel?
     private lazy var guidance = AnswerGuidance(secureInput: { IsSecureEventInputEnabled() }) { [weak self] marks, first in
         guard let self else { return }
@@ -95,11 +105,7 @@ class HUDPanel: NSPanel {
             glance?.hide()
             return
         }
-        if glance == nil {
-            glance = GlanceCursor(colors: state.colors)
-            if overlaysHidden { glance?.setHidden(true) }
-        }
-        glance?.point(at: mark.target, home: cursorHome, first: first)
+        ensureCursor().point(at: mark.target, home: cursorHome, first: first)
     }
     private var cursorHome: CGPoint {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
@@ -124,12 +130,12 @@ class HUDPanel: NSPanel {
              HUDPanel(contentRect: $0, styleMask: $1, backing: .buffered, defer: false)
          }) {
         self.model = model
+        self.glanceWindow = glanceWindow
         self.connect = connect
         self.doneDisplayDuration = doneDisplayDuration
         panel = makePanel(CGRect(origin: .zero, size: CGSize(width: 220, height: 64)),
                           [.nonactivatingPanel, .borderless])
         super.init()
-        if let glanceWindow { glance = GlanceCursor(colors: state.colors, window: glanceWindow) }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // The pill, stop button, and lower bubble draw their own shadows cleanly.
@@ -233,8 +239,8 @@ class HUDPanel: NSPanel {
         let follow = model.hasLive && model.selectedApplication == nil && idle && !state.typing &&
             !state.pointerAway && !model.hidesCursorDuringLiveSession &&
             UserDefaults.standard.bool(forKey: "followMacPointer")
-        if follow, glance == nil { glance = GlanceCursor(colors: state.colors) }
-        glance?.followMouse(follow)
+        if follow { ensureCursor().followMouse(true) }
+        else { glance?.followMouse(false) }
     }
 
     /// Type a Task, from the capsule or the menu. Opens the field only; nothing is sent until the user presses Send.
@@ -740,11 +746,7 @@ extension HUDPanelController: LiveCapsule {
             guard let self, model.generation == generation, model.mode == .live,
                   model.hud.phase != .stopped else { return }
             guard !model.hidesCursorDuringLiveSession else { return }
-            if glance == nil {
-                glance = GlanceCursor(colors: state.colors)
-                if overlaysHidden { glance?.setHidden(true) }
-            }
-            glance?.post(action, home: cursorHome)
+            ensureCursor().post(action, home: cursorHome)
             if !state.pointerAway { state.pointerAway = true }
         }
     }

@@ -145,6 +145,40 @@ final class GlanceMotionTests: XCTestCase {
         XCTAssertFalse(panel.shown)
     }
 
+    @MainActor func testEnablingFollowWhileQuickHiddenKeepsNewCursorHidden() async {
+        let defaults = UserDefaults.standard, follow = "followMacPointer"
+        let hide = CompatibilitySettings.hideCursorDuringLiveSessionKey
+        let oldFollow = defaults.object(forKey: follow), oldHide = defaults.object(forKey: hide)
+        defer {
+            defaults.set(oldFollow, forKey: follow)
+            defaults.set(oldHide, forKey: hide)
+        }
+        defaults.set(false, forKey: follow)
+        CompatibilitySettings.setHideCursorDuringLiveSession(false)
+        let model = await connectedModel(FakeBackend(grants: .execute))
+        await model.startExecute()
+        defer { model.endSession() }
+        let panel = FakePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: true)
+        let originalView = panel.contentView
+        let hud = HUDPanelController(model: model, connect: {}, glanceWindow: panel, makePanel: {
+            FakePanel(contentRect: $0, styleMask: $1, backing: .buffered, defer: true)
+        })
+        await drainMain()
+        XCTAssertTrue(panel.contentView === originalView)
+        hud.toggleOverlaysHidden()
+        defaults.set(true, forKey: follow)
+        await drainMain()
+        XCTAssertFalse(panel.contentView === originalView, "Following created the cursor while hidden")
+        XCTAssertFalse(panel.shown)
+        // Use a fixed position even when the Mac pointer is on another display.
+        hud.pointerPosted(.move(point))
+        await drainMain()
+        XCTAssertFalse(panel.shown)
+        hud.toggleOverlaysHidden()
+        XCTAssertTrue(panel.shown)
+    }
+
     @MainActor func testDisablingPointerAnimationResetsDockAndAllowsReenabling() async throws {
         let key = CompatibilitySettings.hideCursorDuringLiveSessionKey
         let original = UserDefaults.standard.object(forKey: key)
