@@ -29,7 +29,7 @@ let mood
 function look(x, y) {
   marker.style.left = (50 + 50 * x) + '%'
   marker.style.top = (50 - 50 * y) + '%'
-  view.update({ framing, still: state.still, target: x || y ? reference : null })
+  view.update({ framing, still: state.still, ghost: state.ghost ?? false, target: x || y ? reference : null })
 }
 
 function focus() {
@@ -122,8 +122,15 @@ document.addEventListener('visibilitychange', schedule)
 canvas.addEventListener('webglcontextrestored', () => location.reload())
 
 // Sample only Visi's own canvas, after the WebGL draw and before compositing.
-// Skip the white eyes, transparent edge and muted shadows. The two bands
+// Skip the eyes, transparent edge and near-white highlights. The two bands
 // follow the actual shader drift and blends between expressions.
+// The ghost's sheet is mostly white. Take that share back out, so the native
+// controls get the feeling's own color and stay legible.
+const SHEET = 0.55
+const undyed = channel => {
+  const white = SHEET * view.ghost()
+  return Math.max(0, (channel - 255 * white) / (1 - white))
+}
 const swatch = document.createElement('canvas')
 swatch.width = swatch.height = 18
 const sampler = swatch.getContext('2d', { willReadFrequently: true })
@@ -139,7 +146,8 @@ window.visiPalette = () => new Promise(resolve => requestAnimationFrame(() => {
       const distance = side * (column + row - 17)
       if (distance < 0) continue
       const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
-      if (pixels[i + 3] < 190 || Math.min(r, g, b) > 236) continue
+      if (pixels[i + 3] < 190 || Math.min(r, g, b) > 236 ||
+          (view.ghost() > 0.5 && Math.max(r, g, b) < 110)) continue
       const weight = (1 + distance) * (1 + (Math.max(r, g, b) - Math.min(r, g, b)) / 36)
       red += r * weight
       green += g * weight
@@ -147,7 +155,7 @@ window.visiPalette = () => new Promise(resolve => requestAnimationFrame(() => {
       total += weight
     }
     if (!total) return resolve(null)
-    colors.push(...[red, green, blue].map(channel => Math.round(channel / total)))
+    colors.push(...[red, green, blue].map(channel => Math.round(undyed(channel / total))))
   }
   resolve(colors)
 }))

@@ -1,10 +1,13 @@
 import { build } from 'esbuild'
 import { writeFile } from 'node:fs/promises'
+import { ghost } from './ghost.mjs'
 
-// This is the same WebGL entry point mounted by the React component.
+// This is the same WebGL entry point mounted by the React component,
+// with a ghost added that the head can turn into.
 const result = await build({
   entryPoints: ['avatar.js'], bundle: true, write: false, minify: true,
-  target: 'safari17', legalComments: 'inline'
+  target: 'safari17', legalComments: 'inline',
+  plugins: [ghost]
 })
 const script = result.outputFiles[0].text
 await writeFile('../Assets/Visi.html', `<!doctype html>

@@ -73,13 +73,13 @@ import XCTest
 
     /// The menu bar shows Visi as a template, so macOS tints it to match a light or dark bar.
     func testTheMenuBarIconIsVisiAsATemplate() throws {
-        let image = VisiAvatar.menuBarImage()
-        XCTAssertTrue(image.isTemplate)
-        XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
-        for dark in [false, true] {
+        for (dark, ghost) in [(false, false), (true, false), (false, true), (true, true)] {
+            let image = VisiAvatar.menuBarImage(ghost: ghost)
+            XCTAssertTrue(image.isTemplate)
+            XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
             let bar = Image(nsImage: image).renderingMode(.template).foregroundStyle(.primary)
                 .frame(width: 30, height: 24).scaleEffect(4).frame(width: 120, height: 96)
-            try render(bar, dark: dark, name: "menu-bar-\(dark ? "dark" : "light")")
+            try render(bar, dark: dark, name: "menu-bar-\(ghost ? "ghost-" : "")\(dark ? "dark" : "light")")
         }
     }
 

@@ -24,6 +24,8 @@ struct VisiState: Equatable {
     var reaction: VisiBehavior.Reaction?
     var mood = 0.0
     var speaking = false
+    /// Visi is a ghost while Glance is hidden from screen capture.
+    var ghost = false
 
     init(_ activity: Activity, level: Double = 0, expression: Expression = .calm,
          still: Bool = false, target: CGPoint = .zero, preview: Preview? = nil) {
@@ -40,7 +42,7 @@ struct VisiState: Equatable {
         let cue = preview == nil && !still ? reaction : nil
         return ["activity": motion.rawValue, "expression": (preview?.feeling ?? cue?.expression ?? expression).rawValue,
                 "level": level, "still": still, "x": target.x, "y": target.y, "mood": mood,
-                "speaking": speaking, "preview": preview != nil,
+                "speaking": speaking, "ghost": ghost, "preview": preview != nil,
                 "accent": (preview?.gesture ?? cue?.gesture)?.rawValue ?? "",
                 "turn": preview?.id.uuidString ?? cue.map { String($0.began) } ?? ""]
     }
@@ -56,12 +58,14 @@ struct VisiAvatar: View {
     var behavior: VisiBehavior?
     var speaking = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(CompatibilitySettings.screenCaptureKey) private var ghost = false
     @State private var gaze = CGPoint.zero
 
     var body: some View {
-        VisiCanvas(state: VisiState(activity, level: level, expression: expression,
-                                    still: !animate || reduceMotion, target: gaze, preview: preview),
-                   behavior: behavior, speaking: speaking)
+        var state = VisiState(activity, level: level, expression: expression,
+                              still: !animate || reduceMotion, target: gaze, preview: preview)
+        state.ghost = ghost
+        return VisiCanvas(state: state, behavior: behavior, speaking: speaking)
             .frame(width: size, height: size)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -76,16 +80,30 @@ struct VisiAvatar: View {
             }
     }
 
-    /// The face remains legible as a monochrome template in the menu bar.
-    static func menuBarImage(side: CGFloat = 18) -> NSImage {
+    /// The face, or the ghost, remains legible as a monochrome template in the menu bar.
+    static func menuBarImage(side: CGFloat = 18, ghost asGhost: Bool = false) -> NSImage {
         let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.scaleBy(x: rect.width / 18, y: rect.height / 18)
             context.setFillColor(NSColor.black.cgColor)
-            context.addPath(CGPath(roundedRect: CGRect(x: 2, y: 1, width: 14, height: 16),
-                                   cornerWidth: 6, cornerHeight: 6, transform: nil))
+            if asGhost {
+                // A round crown, straight sides and a hem of three scallops.
+                let ghost = CGMutablePath()
+                ghost.move(to: CGPoint(x: 2, y: 15.5))
+                ghost.addLine(to: CGPoint(x: 2, y: 8))
+                ghost.addArc(center: CGPoint(x: 9, y: 8), radius: 7, startAngle: .pi, endAngle: 0, clockwise: false)
+                ghost.addLine(to: CGPoint(x: 16, y: 15.5))
+                for x in [16, 16 - 14.0 / 3, 16 - 28.0 / 3] {
+                    ghost.addQuadCurve(to: CGPoint(x: x - 14.0 / 3, y: 15.5), control: CGPoint(x: x - 7.0 / 3, y: 19))
+                }
+                ghost.closeSubpath()
+                context.addPath(ghost)
+            } else {
+                context.addPath(CGPath(roundedRect: CGRect(x: 2, y: 1, width: 14, height: 16),
+                                       cornerWidth: 6, cornerHeight: 6, transform: nil))
+            }
             for x in [5, 10] {
-                context.addPath(CGPath(roundedRect: CGRect(x: x, y: 5, width: 3, height: 7),
+                context.addPath(CGPath(roundedRect: CGRect(x: x, y: asGhost ? 6 : 5, width: 3, height: asGhost ? 4 : 7),
                                        cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
             }
             context.fillPath(using: .evenOdd)

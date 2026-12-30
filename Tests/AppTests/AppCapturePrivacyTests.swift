@@ -36,6 +36,16 @@ import XCTest
         XCTAssertEqual(window.sharingType, .readOnly)
     }
 
+    /// The renderer hears about the ghost, and only through its own flag.
+    func testGhostReachesTheRendererAsItsOwnFlag() {
+        var state = VisiState(.resting)
+        XCTAssertEqual(state.payload["ghost"] as? Bool, false)
+        let face = state
+        state.ghost = true
+        XCTAssertEqual(state.payload["ghost"] as? Bool, true)
+        XCTAssertNotEqual(state, face, "a change must be sent even when nothing else moved")
+    }
+
     func testPreexistingPrivateWindowStaysPrivateAcrossToggle() {
         let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: true)
         window.sharingType = .none

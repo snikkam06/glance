@@ -75,6 +75,7 @@ enum SkySteerMain {
     }
 
     let history: TraceModel
+    private var ghostIcon = false
 
     init(model: AppModel, history: TraceModel? = nil,
          activate: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) },
@@ -94,7 +95,6 @@ enum SkySteerMain {
     func applicationDidFinishLaunching(_ notification: Notification) {
         CompatibilitySettings.migrateLegacyIfNeeded()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = VisiAvatar.menuBarImage()
         item.menu = makeMenu()
         statusItem = item
         CapturePrivacy.apply(to: item.button?.window)
@@ -115,6 +115,11 @@ enum SkySteerMain {
     /// Screen-capture hiding leaves every Glance window out of other apps' shares where supported
     /// and hides the menu-bar icon only while a session can be captured.
     private func updateCapturePrivacy() {
+        let ghost = CompatibilitySettings.hidesFromScreenCapture
+        if statusItem?.button?.image == nil || ghost != ghostIcon {
+            ghostIcon = ghost
+            statusItem?.button?.image = VisiAvatar.menuBarImage(ghost: ghost)
+        }
         CapturePrivacy.setMonitoring(CompatibilitySettings.hidesFromScreenCapture)
         CapturePrivacy.refresh()
         statusItem?.isVisible = !(CompatibilitySettings.hidesFromScreenCapture && model.mode == .live)

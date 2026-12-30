@@ -21,9 +21,12 @@ Pages can also see whether keystrokes and clicks look real: instant key release,
 Turn on **Hide from screen capture** to keep Glance out of other apps' captures where macOS supports it.
 
 - Every Glance window — the capsule and Visi, the answer bubble, the pointer and annotations, Settings, Task History, the voice-test window and the save sheet — is marked `NSWindow.sharingType = .none`.
+- Visi turns into a small ghost, and so does the menu-bar icon, so you can see at a glance that the setting is on. It does not confirm that your capture tool honors the setting.
 - Glance watches for windows that appear later, so SwiftUI context menus, popovers, tooltips, menus and sheets are marked when they open. Window notifications catch normal windows, sheets and popovers immediately. Menus are not announced that way, so a short common-run-loop timer runs only while a menu is open and stops when it closes, leaving no polling while Glance is idle.
 - Glance's menu-bar icon is hidden while Execute runs and is marked non-shareable when it is visible.
 - Turn it off to record Glance yourself.
+
+<img src="assets/visi-ghost.png" width="100%" alt="Visi as a ghost while listening, thinking, working and delighted.">
 
 Apple calls `sharingType = .none` a legacy constant and does not guarantee that every capture path honors it; newer ScreenCaptureKit-based apps can still include the window. The setting is worded this way in the UI. Sharing a single browser tab or window already excludes overlapping windows; entire-screen sharing is the case this setting protects.
 
