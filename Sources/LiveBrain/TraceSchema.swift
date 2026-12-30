@@ -24,6 +24,8 @@ enum TraceSchema {
         "speech_released",
         // The model wrote finish stuck and was sent back to try another way, with `pushbacks` and the new `effort`.
         "stuck_pushed_back",
+        // The task went on by itself instead of waiting for Continue, with `reason` and how often so far.
+        "task_recovered",
     ]
 
     /// Moments on the monotonic clock. An export gives them relative to the start of the task.
@@ -33,7 +35,7 @@ enum TraceSchema {
         "input_tokens", "cached_tokens", "output_tokens", "action", "sent", "verified", "not_done", "line", "lines", "streak", "notes_length",
         // Of the capture behind a request, and of an agent process.
         "capture_ms", "picture_ms", "process_ms", "initialize_ms", "session_ms", "dispatch_ms", "thought_tokens", "tokens_per_s",
-        "alive_ms", "idle_ms", "requests", "earlier_screens", "pushbacks",
+        "alive_ms", "idle_ms", "requests", "earlier_screens", "pushbacks", "recoveries",
     ]
     /// Needed to sort lines into tasks. Never exported.
     static let links: Set<String> = ["task", "request", "utterance", "wall_ms"]
@@ -54,6 +56,8 @@ enum TraceSchema {
         "no_app", "not_in_front", "open_failed", "outside", "own_window", "password", "speaking", "stale", "stopped",
         "target_changed", "unknown_target", "window_changed", "pointer_window", "unconfirmed_text",
         "held", "not_held",
+        // Why a task went on by itself, besides those above.
+        "unverified",
         // Why a request was cancelled.
         "words", "speech", "stop", "screen",
         // Why a request was sent again, or over HTTPS after all.

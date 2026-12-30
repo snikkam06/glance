@@ -51,6 +51,10 @@ public struct LiveOptions: Sendable {
     /// Slower than the capture on purpose: `LiveScreen` takes up to 30 pictures a second for the look after a click.
     public var fps = 10.0
     public var maxCommandsPerTurn = 6
+    /// Whether a task may go on by itself where it would otherwise wait for the user's Continue. See `Recovery`.
+    public var recovers = false
+    /// Unit tests shorten the waits of a recovery.
+    var patience = 1.0
 
     public var profile: LiveProfile { isOneShot ? .local(coordinates: coordinates) : LiveProfile.forProvider(provider, coordinates: coordinates) }
 

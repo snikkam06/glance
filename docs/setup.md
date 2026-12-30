@@ -63,7 +63,7 @@ The task, the microphone and the session end separately:
 
 Ask about what is on the screen, such as "Summarize this page", and the answer appears in a bubble next to what it is about, or under the capsule when it is about nothing on the screen. Long answers scroll, and right-click copies. Glance takes notes as it scrolls through a long page and answers from them. The bubble stays until you close it with the button that appears when you point at it, the next task begins or the session ends.
 
-**Done** means that a picture taken after the last step, or the text field itself, showed the result. Otherwise the status under the capsule says **No Action**, **Unconfirmed**, **Question**, or **Failed** and why. Hover over **Unconfirmed** to see the explanation and **Continue**. Only **Done** goes away by itself, after 2 seconds. The final look only looks: it never sends input.
+**Done** means that a picture taken after the last step, or the text field itself, showed the result. Otherwise the status under the capsule says **No Action**, **Unconfirmed**, **Question**, or **Failed** and why. When Glance is stuck or cannot confirm a result, it usually [tries again by itself](live-mode.md#going-on-without-you) first. Hover over **Unconfirmed** to see the explanation and **Continue**. Only **Done** goes away by itself, after 2 seconds. The final look only looks: it never sends input.
 
 ## Pointing and drawing
 

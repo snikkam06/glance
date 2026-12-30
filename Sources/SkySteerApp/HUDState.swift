@@ -91,6 +91,8 @@ struct HUDState: Equatable {
             guard let reason = event.reason else { return set(.planning) }
             if reason.isPause { return set(.paused, reason.userText) }
             set(reason.isStale ? .blocked : .planning, reason.userText)
+        case .recovering:
+            set(.blocked, event.note)
         case .posted:
             set(.planning, event.verb.map { "Sent \($0). Looking again" }, routine: true)
             action = event.verb == "type" ? .typing : .working

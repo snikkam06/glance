@@ -387,6 +387,8 @@ struct ProgressWatch {
     private(set) var labelFailures = 0
     var stalled: Bool { navigationStalled || strikes >= 2 || labelFailures >= 3 }
     mutating func failedCondition() { labelFailures += 1 }
+    /// Another try for the task, not for the route: what was refused before stays refused on the same screen.
+    mutating func goOn() { (navigationStalled, strikes, labelFailures) = (false, 0, 0) }
 
     mutating func repeats(_ attempt: Entry) -> Bool {
         // Catch A-A-A, A-B-A-B-A, and longer navigation cycles, only on the same screen.

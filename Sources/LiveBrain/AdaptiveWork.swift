@@ -72,6 +72,12 @@ struct AdaptiveWork {
         }
     }
 
+    /// Leaves a read-only step that led nowhere, as Continue does, also one that was still planning.
+    mutating func goOn() {
+        if stage == .planning { (stage, boost) = (brief == nil ? .direct : .working, .medium) }
+        resumeAfterPause()
+    }
+
     private var boost: ReasoningEffort?
     private static let maxRevisions = 2
     var readOnly: Bool { stage == .planning || stage == .reviewing }

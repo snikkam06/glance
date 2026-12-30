@@ -65,9 +65,11 @@ final class RecordingSink: InputSink, @unchecked Sendable {
     var capsule: LiveCapsule?
 
     var onTarget: (() -> Void)?
+    /// What is at a point once `targets` is used up. Without it every point is the same button.
+    var targetAt: ((CGPoint) -> LiveTarget)?
     func target(at point: CGPoint) -> LiveTarget {
         onTarget?()
-        return targets.isEmpty ? plain : targets.removeFirst()
+        return targets.isEmpty ? targetAt?(point) ?? plain : targets.removeFirst()
     }
     /// Called on every focus query, so a test can move the keyboard at a chosen moment.
     var onFocus: (() -> Void)?

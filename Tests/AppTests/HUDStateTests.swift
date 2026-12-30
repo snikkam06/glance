@@ -119,6 +119,22 @@ final class HUDStateTests: XCTestCase {
         XCTAssertEqual(details.count, 7)
     }
 
+    func testATaskThatGoesOnByItselfStaysActiveAndOffersNoContinue() {
+        var hud = HUDState()
+        hud.apply(LabEvent(.instruction, run: 1, note: "Send it"))
+        hud.apply(LabEvent(.recovering, run: 1, note: "Trying another way."))
+        XCTAssertEqual(hud.phase, .blocked)
+        XCTAssertEqual(hud.detail, "Trying another way.")
+        XCTAssertTrue(hud.isActive, "Stop still works")
+        XCTAssertFalse(hud.isResumable)
+        hud.apply(LabEvent(.request, run: 1, turn: 2))
+        XCTAssertEqual(hud.phase, .planning)
+        // Esc wins over a late notice.
+        hud.apply(LabEvent(.stopped, run: 1, reason: .takeoverEscape))
+        hud.apply(LabEvent(.recovering, run: 1, note: "Trying another way."))
+        XCTAssertEqual(hud.phase, .paused)
+    }
+
     func testNothingUncertainIsShownAsDone() {
         for (kind, phase) in [(LabEvent.Kind.finishedWithoutAction, HUDState.Phase.noAction), (.finishedUnverified, .unverified), (.asked, .asking)] {
             var hud = HUDState()

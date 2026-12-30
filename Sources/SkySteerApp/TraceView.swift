@@ -205,7 +205,7 @@ enum TraceText {
     private static let names = [
         "takeover": "you took over", "takeoverEscape": "you pressed Esc", "takeoverKey": "you typed", "takeoverClick": "you clicked",
         "typing": "you opened the task field", "speechLost": "your words were not understood",
-        "noInstruction": "no complete instruction", "cancelledByUser": "you asked to stop", "stuck": "the model could not go on",
+        "noInstruction": "no complete instruction", "noProgress": "no progress", "unverified": "result unclear", "cancelledByUser": "you asked to stop", "stuck": "the model could not go on",
         "takeoverDrag": "you dragged", "takeoverScroll": "you scrolled",
         "cancelled": "cancelled", "declined": "not approved", "listeningLost": "input monitor lost",
         "superseded": "replaced by a newer task", "modelFailed": "request failed", "maxTurns": "too many turns",
@@ -282,6 +282,7 @@ enum TraceText {
             case "strategy_used": add(event, "Included the goal check in the next decision")
             case "checking_result": add(event, "Checking the result on a new picture")
             case "stuck_pushed_back": add(event, "Said it was stuck; asked to try another way" + (event.word("effort").map { ", effort \($0)" } ?? ""))
+            case "task_recovered": add(event, "Went on by itself: \(reason)")
             case "looked_closer": add(event, "Looked at a part of the screen closely")
             case "note_kept": add(event, "Noted what it read")
             case "task_ended": add(event, outcome(task))

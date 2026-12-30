@@ -136,6 +136,21 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
 
     typealias MakeVoice = @MainActor (any SpeechTarget, String, @escaping @Sendable (VoiceStatus) -> Void) -> VoiceInput
 
+    static func sessionOptions(config: ProviderConfig, fullDesktop: Bool) -> LiveOptions {
+        var options = LiveOptions(config: config)
+        options.alignMenuPointer = fullDesktop &&
+            (UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true)
+        options.adaptiveReasoning = config.provider == .openAI && config.apiKey == PlanAccess.reference &&
+            UserDefaults.standard.bool(forKey: "adaptiveReasoning")
+        options.liveMode = config.offersLiveMode &&
+            (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
+        options.humanizeInput = CompatibilitySettings.humanizesInput
+        options.typingWPM = { CompatibilitySettings.typingWPM }
+        options.pointerSpeed = { CompatibilitySettings.pointerSpeed }
+        options.recovers = true
+        return options
+    }
+
     static func make(config: ProviderConfig, recording: RecordingSwitch = RecordingSwitch(),
                      talkKey: TalkKeySetting = TalkKeySetting(), capsule: LiveCapsule? = nil,
                      application: NSRunningApplication? = nil,
@@ -151,16 +166,7 @@ final class LiveBridge: TakeoverTarget, SpeechTarget, @unchecked Sendable {
         }
         let gate = LiveGate()
         let screen = Self.screen(closing: gate, onFailure: callbacks.onCaptureStopped)
-        var options = LiveOptions(config: config)
-        options.alignMenuPointer = application == nil &&
-            (UserDefaults.standard.object(forKey: "alignMenuPointer") as? Bool ?? true)
-        options.adaptiveReasoning = config.provider == .openAI && key == PlanAccess.reference &&
-            UserDefaults.standard.bool(forKey: "adaptiveReasoning")
-        options.liveMode = config.offersLiveMode &&
-            (UserDefaults.standard.object(forKey: "liveMode") as? Bool ?? true)
-        options.humanizeInput = CompatibilitySettings.humanizesInput
-        options.typingWPM = { CompatibilitySettings.typingWPM }
-        options.pointerSpeed = { CompatibilitySettings.pointerSpeed }
+        var options = sessionOptions(config: config, fullDesktop: application == nil)
         let actWhileSpeaking: @Sendable () -> Bool = {
             config.provider.supportsPreviews && (UserDefaults.standard.object(forKey: "incrementalVoice") as? Bool ?? true)
         }

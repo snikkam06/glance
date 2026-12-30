@@ -51,6 +51,7 @@ public struct Sent: Sendable {
     /// How long the end of a reply may still take once the rest of it is dropped, in ms. Only on the WebSocket, whose reply
     /// the next request can go on from.
     static let replyTail = 150.0
+    private static let wouldRepeat = "That would repeat an action whose result I couldn’t verify. Check the result or tell me what still needs doing."
     /// Refusals that mean the user spoke, stopped or took over, not that the plan failed.
     private static let interruptions: Set<String> = ["superseded", "speaking", "stopped", "cancelled"]
 
@@ -114,6 +115,16 @@ public struct Sent: Sendable {
     /// Adaptive recovery boosts one decision. Fixed mode keeps each effort increase
     /// for the rest of the task.
     private var pushbacks = 0, effort = ""
+    /// Goes on by itself where the task would otherwise wait for the user's Continue.
+    private var recovery = Recovery()
+    /// An action hit a limit that no other route may get around. It holds until the user says something new.
+    private var barrier: Rejection?
+    /// What may already have had its effect when a result stayed unclear. Never sent again for the same words.
+    private var uncertain = UncertainInput()
+    /// Turns in a row that sent nothing to the Mac, and whole replies since the newest words.
+    private var quietTurns = 0, replies = 0
+    /// The app in front, and since when as far as the task has looked.
+    private var inFront: (pid: Int32, since: Double)?
     /// When the last real input ended. Only a picture known to be newer can show what it did.
     private var lastInputAt: Double?
     /// A task that ended before it was finished, kept so that it can go on with what it has already done. It stays the
@@ -125,7 +136,7 @@ public struct Sent: Sendable {
     private var closeUp: CGRect?
     /// The picture a turn ended on with a scroll, to tell the model when the next one shows the same.
     private var scrolledFrom: LiveFrame?
-    /// The last turn kept or rewrote a note.
+    /// The last turn learned something it did not see: it kept or rewrote a note.
     private var wroteNote = false
     private var earlierScreens = EarlierScreens()
     /// Turns in a row that did nothing but bring another app to the front.
@@ -138,14 +149,17 @@ public struct Sent: Sendable {
     private var livePost: Double?
     private var previousBatch: [LiveCommand] = []
     private var batchCount = 0
-    private static let maxMisses = 3, maxIdleWaits = 5
+    private static let maxMisses = 3, maxIdleWaits = 5, maxQuietTurns = 8
+    /// Seconds a capture that has stopped may take to come back.
+    private static let stallPatience = 4.0
     /// The run the open task reports under. Changes with every instruction or correction.
     public private(set) var run = 0
 
     public init(options: LiveOptions, key: String, frames: LiveFrameSource, desktop: LiveDesktop, sink: any InputSink,
                 gate: LiveGate = LiveGate(), log: LiveRunLog?, onEvent: @escaping (LabEvent) -> Void, reader: LiveReader? = nil,
                 connect: (@Sendable () throws -> any ResponsesChannel)? = nil, recorder: SessionRecorder? = nil,
-                performance: LivePerformance? = nil, agent: (@Sendable (_ instructions: String) throws -> any AgentChannel)? = nil) {
+                performance: LivePerformance? = nil,
+                agent: (@Sendable (_ instructions: String) throws -> any AgentChannel)? = nil) {
         (self.options, self.key, self.frames, self.desktop, self.gate, self.log, self.onEvent)
             = (options, key, frames, desktop, gate, log, onEvent)
         self.recorder = recorder
@@ -760,6 +774,7 @@ public struct Sent: Sendable {
         defer { earlierScreens = EarlierScreens(); typedReview = nil }
         posted = ledger.hasSent
         (pushbacks, effort) = (0, options.effort)
+        (recovery, barrier, quietTurns) = (Recovery(), nil, 0)
         // Going on: what was sent before still has to be seen.
         if posted { unseen = [(0, .none)] }
         // A task starts from the text of earlier ones, never from their pictures.
@@ -769,6 +784,12 @@ public struct Sent: Sendable {
         var verificationBaseline: LiveFrame?
         var turns = 0, limit = options.maxTurns
         var menu: MenuTransition?
+        var missingPictures = 0
+        func goesOn(_ obstacle: Recovery.Obstacle, _ frame: LiveFrame) async throws -> Bool {
+            guard try await recover(from: obstacle, on: frame) else { return false }
+            (menu, click, lookAt) = (nil, nil, nowMs())
+            return true
+        }
         while limit.map({ turns < $0 }) ?? true {
             turns += 1
             try Task.checkCancellation()
@@ -779,6 +800,7 @@ public struct Sent: Sendable {
                 while mustHold { try await Task.sleep(nanoseconds: 10_000_000) }
                 if stopRequested { break }
                 observation = run
+                if options.recovers { watchFront() }
                 if desktop.applicationPID != nil {
                     do {
                         guard let before = frames.latest else { throw Rejection.streamStalled }
@@ -813,6 +835,14 @@ public struct Sent: Sendable {
                 (liveBefore, livePost) = (nil, nil)
             } while mustHold
             if stopRequested { break }
+            // A capture that hiccups gets a few seconds. A menu needs a picture from after it had time to open.
+            if frame == nil, options.recovers, missingPictures < 3,
+               try await freshPicture(from: max(menu?.readyAt ?? 0, lookAt ?? 0)) || userDecides {
+                missingPictures += 1
+                // Whatever the picture was missing for, such as a stop on its way here, gets its turn first.
+                try await Task.sleep(for: .milliseconds(20))
+                continue
+            }
             guard let frame else {
                 // Before takeWords, a thrown error would requeue this same
                 // submission and skip the required post-focus observation.
@@ -825,14 +855,21 @@ public struct Sent: Sendable {
                 }
                 throw Rejection.streamStalled
             }
+            missingPictures = 0
             // Real input that could not be posted is not worth a request or a screenshot. Posting checks again.
             do { try (executor.sink as? any PreparedInputSink)?.checkListening() } catch {
                 stopTask(.listeningLost)
                 break
             }
             // A capture that has stalled hands out the old picture again. That one shows nothing of what was sent.
-            let isNew = lastInputAt.map { frame.capturedAt > $0 || frames.checkedAt >= $0 + options.settle } ?? true
+            var isNew = shows(frame, after: lastInputAt)
             if isNew { unseen = [] }
+            // The next steps are routine again, so they are as fast as the user chose.
+            if isNew, recovery.progressed(to: frame, lastInput: lastInputAt), !adaptive { effort = options.effort }
+            if options.recovers, let inFront, watchFront(), frame.capturedAt > inFront.since
+                || frames.latest?.id == frame.id && frames.checkedAt > inFront.since {
+                executor.forgetClickElsewhere(front: inFront.pid)
+            }
             let standalone = first && pending.count == 1 && interrupted == nil
             let navigation = pending.compactMap { words -> (Words, VoiceFlight, VoiceNavigation.Route)? in
                 if let flight = finalFlights.removeValue(forKey: words.utterance) {
@@ -881,13 +918,27 @@ public struct Sent: Sendable {
             }
             // A critique needs evidence after the last input. Never propose another
             // edit from a stalled capture of the state before that input.
-            if ledger.work.readOnly, !unseen.isEmpty { return conclude(.unverified("The screen hasn’t updated since the last action. I paused to avoid repeating it.")) }
+            if ledger.work.readOnly, !unseen.isEmpty {
+                if options.recovers, try await freshPicture() || userDecides { continue }
+                return conclude(.unverified("The screen hasn’t updated since the last action. I paused to avoid repeating it."))
+            }
             compact()
             if verifying, closeUp == nil, let before = verificationBaseline {
                 closeUp = current.resultRegion(since: before)
             }
             verificationBaseline = nil
-            let result = try await turn(current, menu: menu)
+            let result: (ending: Ending?, cancelled: Bool, pacing: Pacing), inputBefore = lastInputAt, asked = run
+            do { result = try await turn(current, menu: menu) } catch {
+                guard try await retries(after: error) else { throw error }
+                // What the lost reply had already sent is in the results, and the next picture shows what it did.
+                (menu, click, lookAt) = (nil, nil, max(nowMs(), (lastInputAt ?? 0) + options.settle))
+                turns -= 1
+                continue
+            }
+            recovery.answered()
+            // A sound without words voids a reply, and leaves a new run.
+            if run == asked, !userDecides { replies += 1 }
+            if lastInputAt != inputBefore || wroteNote { quietTurns = 0 } else if result.pacing.wait == nil { quietTurns += 1 }
             menu = result.pacing.menu
             // Reading something long takes a turn per screen; a turn that learned nothing new still counts.
             if wroteNote, let most = options.maxTurns, let now = limit { limit = min(max(most, options.maxTurnsWithNotes), now + 1) }
@@ -902,9 +953,14 @@ public struct Sent: Sendable {
             }
             if let ending = result.ending, pending.isEmpty, !stopRequested {
                 // Someone who asks for a hard task wants it tried another way before it is given up.
-                if case .stuck = ending, !progress.stalled, options.profile.pushesBackOnStuck, !verifying, !ledger.work.readOnly, !mustHold, pushbacks < Self.maxPushbacks {
+                if case .stuck = ending, !options.recovers, !progress.stalled, options.profile.pushesBackOnStuck, !verifying, !ledger.work.readOnly, !mustHold, pushbacks < Self.maxPushbacks {
                     pushBack()
                     continue
+                }
+                // A capture that has stalled for a moment is no reason to leave the result unchecked.
+                if !isNew, ending.isCompletion, options.recovers {
+                    isNew = try await freshPicture()
+                    if userDecides { continue }
                 }
                 // A planned task may skip review_task and declare completion early. Still check
                 // the outcome, but once done or answer was emitted never reopen the input gate.
@@ -931,7 +987,14 @@ public struct Sent: Sendable {
                 if case .done = ending, isOutdated, verifying || !acted {
                     // The final check has one budget, whatever makes it look again.
                     if verifying { looks += 1 } else { outdated += 1 }
-                    if (verifying ? looks : outdated) > 2 { return conclude(.unverified("The screen kept changing, so I couldn’t verify the result.")) }
+                    if (verifying ? looks : outdated) > 2 {
+                        let why = "The screen kept changing, so I couldn’t verify the result."
+                        if try await goesOn(.unverified(why), current) {
+                            outdated = 0
+                            continue
+                        }
+                        return conclude(.unverified(why))
+                    }
                     history.append(["role": "user", "content": "Much of the screen changed while you replied. Look at the new image: is it done?"])
                     continue
                 }
@@ -953,7 +1016,7 @@ public struct Sent: Sendable {
                 }
                 // A confirmation can arrive while the first read-only check is in
                 // flight. Spend one more look only on materially different evidence.
-                if case .unverified = ending, verifying, looks == 0, isNew, posted,
+                if ending.isUnclear, verifying, looks == 0, isNew, posted,
                    limit.map({ turns < $0 }) ?? true {
                     let deadline = nowMs() + 450
                     while nowMs() < deadline, gate.isCurrent(observation), !mustHold, pending.isEmpty,
@@ -971,29 +1034,50 @@ public struct Sent: Sendable {
                     }
                 }
                 if !pending.isEmpty || stopRequested { continue }
+                // Also after another check: it looked at the same screen.
+                if case .done = ending, let why = recovery.doubts(current) {
+                    return conclude(.unverified(why))
+                }
+                if let obstacle = obstacle(in: ending), try await goesOn(obstacle, current) { continue }
                 return conclude(ending)
             }
             if stopRequested { break }
             if pending.isEmpty, !mustHold {
                 if options.liveMode, progress.stalled {
+                    if try await goesOn(.repeating, current) { continue }
                     return conclude(.stuck("No progress after trying again. Choose Continue or give a different instruction."))
                 }
                 if withheldReturns >= 3 {
+                    if try await goesOn(.unconfirmedText, current) { continue }
                     return conclude(.stuck("I couldn't confirm the text or selection, so I left Return unpressed."))
                 }
                 if missedTargets >= Self.maxMisses {
+                    if try await goesOn(.movingTarget, current) { continue }
                     return conclude(.stuck("I couldn’t confirm the pointer target. Check that the intended window is in front, then choose Continue."))
                 }
                 if idleWaits >= Self.maxIdleWaits {
+                    if try await goesOn(.unchanged, current) { continue }
                     return conclude(.stuck("The screen has not changed. Choose Continue when it is ready."))
                 }
             }
-            if executor.heldBack >= 3, pending.isEmpty { return conclude(.stuck("The screen kept changing, so no key was pressed.")) }
+            if options.recovers, !verifying, quietTurns >= Self.maxQuietTurns, pending.isEmpty {
+                if try await goesOn(.onlyLooking, current) { continue }
+                return conclude(.stuck("I kept looking without finding a step to take. Choose Continue or give a different instruction."))
+            }
+            if executor.heldBack >= 3, pending.isEmpty {
+                if try await goesOn(.restless, current) { continue }
+                return conclude(.stuck("The screen kept changing, so no key was pressed."))
+            }
             if verifying, pending.isEmpty {
                 looks += 1
-                if looks > 2 { return conclude(.unverified("The expected result still isn’t visible after several checks.")) }
+                if looks > 2 {
+                    let why = "The expected result still isn’t visible after several checks."
+                    if try await goesOn(.unverified(why), current) { continue }
+                    return conclude(.unverified(why))
+                }
             }
             if emptyReplies >= Self.maxEmptyReplies {
+                if try await goesOn(.noCommand, current) { continue }
                 keep("The model gave no command that could run.")
                 return end(run, LabEvent(.failed, run: run, reason: .invalid, note: "The model gave no command it could run."))
             }
@@ -1008,8 +1092,7 @@ public struct Sent: Sendable {
 
     static let maxPushbacks = 2
 
-    private func pushBack() {
-        pushbacks += 1
+    private func thinkHarder() {
         let offered = OpenAIModel.efforts(for: options.model)
         if adaptive {
             ledger.work.recover(at: .high)
@@ -1017,6 +1100,11 @@ public struct Sent: Sendable {
         } else if let current = ReasoningEffort(rawValue: effort), let index = offered.firstIndex(of: current), index + 1 < offered.count {
             effort = offered[index + 1].rawValue
         }
+    }
+
+    private func pushBack() {
+        pushbacks += 1
+        thinkHarder()
         taskLog?.write("stuck_pushed_back", ["pushbacks": pushbacks, "effort": effort])
         history.append(["role": "user", "content": (pushbacks == Self.maxPushbacks ? "This is the last chance. " : "")
             + "You wrote finish stuck, but the task is not finished and the user still wants it done. Check the new image. "
@@ -1024,10 +1112,129 @@ public struct Sent: Sendable {
             + "Write finish stuck if no permitted route remains."])
     }
 
+    // MARK: Going on without the user
+
+    /// What the task ran into when a reply ended it. Nil for an ending that stands: done, an answer or a question.
+    private func obstacle(in ending: Ending) -> Recovery.Obstacle? {
+        // A small local model means it when it says so.
+        guard options.profile.pushesBackOnStuck else { return nil }
+        switch ending {
+        case .stuck: return .stuck
+        case .unverified(let why): return .unverified(why)
+        case .offTrack: return .offTrack
+        // Text that was partly typed is not nothing.
+        case .done where !acted && ledger.count(.partial) == 0:
+            return refusal.flatMap { $0.isStale || $0 == .unknownTarget || $0 == .invalid ? .refused($0) : nil }
+        case .done, .answered, .asked: return nil
+        }
+    }
+
+    /// Whether something newer from the user decides what happens next.
+    private var userDecides: Bool { !pending.isEmpty || stopRequested || mustHold }
+
+    /// Does by itself what the user's Continue would do, while the budget lasts. False when the task has to end here:
+    /// what only the user may unlock is left to them, and input needs a picture that shows what the last one did.
+    private func recover(from found: Recovery.Obstacle, on frame: LiveFrame) async throws -> Bool {
+        guard options.recovers else { return false }
+        let isFresh = try await freshPicture()
+        if userDecides { return true }
+        // Whatever ended a check, the result it was looking for is still unclear.
+        var obstacle = found
+        if posted, verifying || ledger.work.checkingGap {
+            if case .unverified = found {} else { obstacle = .unverified("") }
+        }
+        guard isFresh, gate.isCurrent(run), barrier == nil, !desktop.secureInput,
+              !LiveHardLines.isBlocked(bundleID: desktop.frontApp()?.bundleID),
+              recovery.take(obstacle, on: frame, sent: posted, at: nowMs()) else { return false }
+        advice.cancel()
+        // A planning or review step that broke off leaves open what the input before it did.
+        var isUnclear = found == .offTrack || ledger.work.readOnly
+        if case .unverified = obstacle { isUnclear = true }
+        if isUnclear { uncertain.hold(on: frame) }
+        ledger.work.goOn()
+        (verifying, looks, emptyReplies, closeUp) = (false, 0, 0, nil)
+        (missedTargets, idleWaits, withheldReturns, quietTurns) = (0, 0, 0, 0)
+        progress.goOn()
+        executor.forgetHeldBack()
+        // A second done after this look counts, whatever was refused before it.
+        if case .refused = obstacle { refusal = nil }
+        // A first miss needs another look, not more thought. Beyond High the wait costs more than it brings. With adaptive
+        // reasoning the raise is for one decision and never goes beyond High by itself.
+        if obstacle == .stuck || recovery.inARow > 1, adaptive || !["high", "xhigh", "max"].contains(effort) { thinkHarder() }
+        taskLog?.write("task_recovered", ["reason": obstacle.reason, "recoveries": recovery.total])
+        emit(LabEvent(.recovering, run: run, note: obstacle.note))
+        history.append(["role": "user", "content": recovery.message(for: obstacle, sent: posted)])
+        try await rest(recovery.patience(for: obstacle) * options.patience) { [frames] in
+            frames.latest?.differsMaterially(from: frame) == true
+        }
+        return true
+    }
+
+    /// Whether a request that failed is worth sending again, after the wait it needs. The model is told what already ran.
+    private func retries(after error: Error) async throws -> Bool {
+        guard options.recovers, let failure = Self.failure(error) else { return false }
+        if userDecides { return true }
+        guard gate.isCurrent(run), let delay = recovery.retry(after: failure) else { return false }
+        taskLog?.write("task_recovered", ["reason": Rejection.modelFailed.rawValue, "recoveries": recovery.retries])
+        emit(LabEvent(.recovering, run: run, note: "The model did not answer. Trying again."))
+        // Over HTTPS the task would go on without its connection until someone opens it again.
+        socket?.open()
+        try await rest(delay * options.patience)
+        return true
+    }
+
+    /// True while the same app has stayed in front since the last look.
+    @discardableResult private func watchFront() -> Bool {
+        let front = desktop.frontApp()?.pid
+        if let front, front == inFront?.pid { return true }
+        inFront = front.map { ($0, nowMs()) }
+        return false
+    }
+
+    /// Waits, unless `ready` or anything from the user comes first.
+    private func rest(_ seconds: Double, until ready: () -> Bool = { false }) async throws {
+        let run = run, end = nowMs() + seconds * 1000
+        while nowMs() < end, !ready(), gate.isCurrent(run), !userDecides {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Whether `frame` can show what the input before `time` did.
+    private func shows(_ frame: LiveFrame, after time: Double?) -> Bool {
+        time.map { frame.capturedAt > $0 || frames.checkedAt >= $0 + options.settle } ?? true
+    }
+
+    /// Gives a stalled capture a few seconds. True when it has a picture that shows the last input, checked after `time`.
+    private func freshPicture(from time: Double? = nil) async throws -> Bool {
+        func isFresh() -> Bool {
+            frames.latest.map { shows($0, after: lastInputAt) } ?? false && time.map { frames.checkedAt >= $0 } ?? true
+        }
+        let due = max(time ?? 0, (lastInputAt ?? 0) + options.settle)
+        var askedAt = 0.0
+        try await rest(Self.stallPatience * options.patience) {
+            if isFresh() { return true }
+            // The picture of a single app may only come again when it is asked for.
+            if nowMs() >= max(due + 35, askedAt + 600), let surface = frames.latest?.geometry, surface.applicationPID != nil {
+                askedAt = nowMs()
+                (frames as? LiveScreen)?.requestRefresh(for: surface)
+            }
+            return false
+        }
+        return isFresh()
+    }
+
     /// How a reply ended the task.
     private enum Ending {
         case done(String?), unverified(String), stuck(String), asked(String)
+        /// A planning or review step that broke its rules. To the user it is an unclear result.
+        case offTrack(String)
         case answered(String, CGPoint?, [ScreenMark], [FigurePart], LiveFrame)
+        var isUnclear: Bool {
+            switch self {
+            case .unverified, .offTrack: return true
+            default: return false
+            }
+        }
         var isCompletion: Bool {
             switch self {
             case .done, .answered: return true
@@ -1039,6 +1246,7 @@ public struct Sent: Sendable {
     private func conclude(_ ending: Ending) {
         func quoted(_ text: String?) -> String { text.flatMap { $0.isEmpty ? nil : " The model replied: “\($0)”" } ?? "" }
         switch ending {
+        case .offTrack(let why): conclude(.unverified(why))
         case .answered(let text, let point, let marks, let figure, let frame):
             // Only an accepted final answer owns an overlay. Speculation, superseded
             // turns and the private display must never point into the user's desktop.
@@ -1141,6 +1349,10 @@ public struct Sent: Sendable {
             (missedTargets, idleWaits) = (0, 0)
             (progress, previousBatch, batchCount) = (ProgressWatch(), [], 0)
             (typedReview, withheldReturns) = (nil, 0)
+            // The effort a recovery raised was for the old words.
+            if recovery.total > 0 { effort = options.effort }
+            (recovery, barrier, quietTurns) = (Recovery(), nil, 0)
+            if pending.contains(where: { !$0.isContinue }) { uncertain = UncertainInput() } else { uncertain.release() }
             earlierScreens.afterCorrection = !ledger.instructions.isEmpty
             if !first, let subject = ledger.subject {
                 history.append(["role": "user", "content": "Task being updated: " + subject
@@ -1160,7 +1372,7 @@ public struct Sent: Sendable {
                 acted = posted
                 ledger.work.resumeAfterPause()
             } else { ledger.told(words.text) }
-            utterance = words.utterance
+            (utterance, replies) = (words.utterance, 0)
             var fields: [String: Any] = ["utterance": words.utterance, "sent_ms": words.sent?.at ?? words.at, "typed": words.sent != nil]
             fields["wait_ms"] = words.sent?.waitMs
             fields["focus_ready"] = words.sent?.focusReady
@@ -1263,6 +1475,7 @@ public struct Sent: Sendable {
         let utterance = utterance
         let (pieces, continuation) = AsyncThrowingStream<Piece, Error>.makeStream()
         turnCount += 1
+        uncertain.sees(frame)
         var metadata: [String: Any] = ["request": turnCount]
         if adaptive {
             metadata["phase"] = verifying ? "verification" : ledger.work.checkingGap ? "recovery" : ledger.work.stage.rawValue
@@ -1521,8 +1734,10 @@ public struct Sent: Sendable {
                 switch step.command {
                 case .cancelCurrentTask, .askUser, .finish: break
                 case .answer, .draw, .figure, .done:
-                    if ledger.work.stage != .reviewing { ending = .unverified("The planning step was incomplete.") }
-                default: ending = .unverified("I paused because the check tried to change the screen. That input was blocked.")
+                    if ledger.work.stage != .reviewing { ending = .offTrack("The planning step was incomplete.") }
+                // Looking again and taking notes change nothing on the Mac.
+                case _ where options.recovers && !step.command.sendsInput: break
+                default: ending = .offTrack("I paused because the check tried to change the screen. That input was blocked.")
                 }
                 if ending != nil { break }
             }
@@ -1558,6 +1773,12 @@ public struct Sent: Sendable {
             case .cancelCurrentTask:
                 // Newer words decide instead.
                 isCancelled = pending.isEmpty && !stopRequested && !speaking && gate.isCurrent(run)
+                // Only the user's words drop a task, so it is an answer to them, never a way to give up later.
+                if isCancelled, options.recovers, replies >= 2 {
+                    isCancelled = false
+                    commands += 1
+                    results.append("cancel_current_task: not done, because the user has not asked to stop. Go on with the task, or write finish stuck.")
+                }
                 recorder?.record("command", task: taskCount, ["request": turn, "name": step.name, "args": step.command.recorded,
                                                               "result": isCancelled ? "cancelled" : "ignored"])
             case .figure(let parts):
@@ -1621,6 +1842,7 @@ public struct Sent: Sendable {
                 case .finish(.unverified, let why):
                     if adaptive, !verifying, !mustHold, gate.isCurrent(run), ledger.work.recheckGap(short(why)) {
                         advice.cancel()
+                        if options.recovers { uncertain.hold(on: frame) }
                         results.append("Check the current image before stopping. Report what remains. Only propose a distinct missing step if safe. Never repeat an uncertain action.")
                         commands += 1
                     } else {
@@ -1684,8 +1906,22 @@ public struct Sent: Sendable {
                     splitLine = true
                 }
             }
-            if adaptive, step.command.sendsInput, ledger.work.wouldRepeat(step.command) {
-                ending = .unverified("That would repeat an action whose result I couldn’t verify. Check the result or tell me what still needs doing.")
+            let verdict = step.command.sendsInput ? uncertain.check(step.command, on: frame, target: {
+                step.coordinates.first.flatMap { frame.geometry.point($0.0, $0.1) }.map { desktop.target(at: $0) }
+            }) : .clear
+            if verdict != .clear {
+                results.append("\(step.name): not run, because it may already have had its effect. Later lines did not run either. "
+                    + "Look for evidence that it worked, do only a separate step that is still missing, or write finish unverified."
+                    + (verdict == .ask ? " If this is that separate step, write it again." : ""))
+                recorder?.record("command", task: taskCount, ["request": turn, "name": step.name, "args": step.command.recorded,
+                                                              "result": "refused", "reason": "unverified"])
+                (refused, commands) = (true, commands + 1)
+                if verdict == .insisted { ending = .unverified(Self.wouldRepeat) }
+                break
+            }
+            // While input is held, that check above is the finer one. This one is for the time after Continue.
+            if adaptive, step.command.sendsInput, !uncertain.isHolding, ledger.work.wouldRepeat(step.command) {
+                ending = .unverified(Self.wouldRepeat)
                 break
             }
             // Never keep a deferred keystroke. A new decision must use the
@@ -1757,6 +1993,10 @@ public struct Sent: Sendable {
             if let action {
                 ledger.settle(action, state)
                 if adaptive, state == .sent || state == .partial { ledger.work.sent(step.command, turn: turn) }
+                var clicked: LiveTarget?
+                if case .click = step.command, state == .sent { clicked = executor.clickedTarget(in: turn) }
+                if state == .sent || state == .partial,
+                   uncertain.sent(step.command, on: latest.map { $0.id == frame.id ? [frame] : [frame, $0] } ?? [frame], target: clicked) { recovery.acted() }
                 // A pause in the middle of this command has already put the task aside.
                 interrupted?.ledger = ledger
                 if state == .sent || state == .partial { unseen.append((action, state == .sent ? executor.evidence : .none)) }
@@ -1809,6 +2049,7 @@ public struct Sent: Sendable {
                 if code == "unconfirmed_text" { withheldReturns += 1 }
                 // An interruption by the user is not a failure of the action, and leaves no reply to go on from.
                 if Self.interruptions.contains(code) { heldUp = true } else { (refused, refusal) = (true, reason) }
+                if Recovery.isFinal(reason) { barrier = reason }
                 if gate.isCurrent(run) {
                     emit(LabEvent(.rejected, run: run, turn: turn, frameID: frames.latest?.id, verb: step.verb, reason: reason,
                                   changed: changed, note: message))
@@ -1882,13 +2123,13 @@ public struct Sent: Sendable {
         var isVoid: Bool { readerTask.isCancelled || self.run != run || stopRequested || speaking || !pending.isEmpty || !gate.isCurrent(run) }
         if let directive, !isVoid, lost == nil {
             if ledger.work.readOnly, executor.hasChangedMuch(since: frame) {
-                ending = .unverified("The screen changed during planning or review.")
+                ending = .offTrack("The screen changed during planning or review.")
             } else if ledger.work.accept(directive) {
                 advice.cancel()
                 commands += 1
                 onlyWaits = false
             } else {
-                ending = .unverified("I couldn’t produce a valid next step within the review limit. Tell me what to correct or choose Continue.")
+                ending = .offTrack("I couldn’t produce a valid next step within the review limit. Tell me what to correct or choose Continue.")
             }
         }
         if adaptive, !isVoid, !verifying, directive == nil, ending == nil, !isCancelled, lost == nil {
@@ -1993,6 +2234,7 @@ public struct Sent: Sendable {
             next.from = history.count
             chain = next
         }
+        uncertain.endTurn()
         idleSwitches = worked || wroteNote ? 0 : idleSwitches + (switched ? 1 : 0)
         if idleSwitches >= Self.maxIdleSwitches {
             idleSwitches = 0

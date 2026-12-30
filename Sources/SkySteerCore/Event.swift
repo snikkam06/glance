@@ -69,6 +69,8 @@ public struct LabEvent: Sendable {
     public enum Kind: String, Sendable, Codable {
         case instruction, speechStarted, speechEnded, transcriptFinal, preparing
         case request, firstDelta, command, rejected, avatar
+        /// The task ran into something and goes on by itself. The note says how.
+        case recovering
         case posted, waitStarted, waitEnded, stopped, finished, failed
         /// The model called the task done, but no action ran for it.
         case finishedWithoutAction

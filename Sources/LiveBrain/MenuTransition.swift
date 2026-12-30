@@ -177,8 +177,11 @@ struct MenuTransition {
     /// A click can finish early on a settled change. During hover, closing
     /// the previous submenu looks just like opening a new one. Wait through
     /// the hover timer even when that first change fills a large rectangle.
+    /// The first moment a picture can show what the step opened.
+    var readyAt: Double { input + (hover ? 480 : 200) }
+
     func observe(_ frames: LiveFrameSource, valid: @Sendable () -> Bool) async -> LiveFrame? {
-        let fallback = input + (hover ? 480 : 200)
+        let fallback = readyAt
         var deadline = fallback + 180
         var requested = false
         var previous: LiveFrame?, changedAt = input, canFinishEarly = false

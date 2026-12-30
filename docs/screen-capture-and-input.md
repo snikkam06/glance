@@ -2,6 +2,8 @@
 
 Glance has two independent options under **Settings → Screen capture & input**: one keeps Glance's windows out of screen shares and recordings where macOS supports it, and one gives synthetic typing and clicks a natural rhythm. You can use either without the other.
 
+[Automatic recovery](live-mode.md#going-on-without-you) works with either option or both. Retries preserve window privacy and use the same input timing as the rest of the task.
+
 ## What screen captures and pages can observe
 
 Screen-sharing and recording tools capture whatever is visible on the shared screen, including notifications, overlays and the menu bar. Some take periodic still screenshots, and some record short screen video.

@@ -37,7 +37,8 @@ import XCTest
         }
     }
 
-    private func start(_ replies: [[String]], delay: Int? = nil, slowAdvice: Bool = false) -> LiveBrain {
+    private func start(_ replies: [[String]], delay: Int? = nil, slowAdvice: Bool = false,
+                       before: @escaping @Sendable (Int) -> Void = { _ in }) -> LiveBrain {
         var options = LiveOptions()
         options.effort = "none"
         options.adaptiveReasoning = true
@@ -52,6 +53,7 @@ import XCTest
                 line("goal_check Compare subtotals")
                 return
             }
+            before(index)
             if index == delay { try? await Task.sleep(for: .milliseconds(300)) }
             for text in replies.indices.contains(index) ? replies[index] : ["finish unverified"] { line(text) }
         })
@@ -186,6 +188,21 @@ import XCTest
         XCTAssertEqual(requests.efforts, ["none", "none", "high", "medium", "high"])
         XCTAssertEqual(sink.actions.count, 2)
         XCTAssertTrue(events.kinds().contains(.finished))
+    }
+
+    func testAReviewThatIsBeingVerifiedStillWaitsForALateConfirmation() async {
+        let frames = frames
+        let cells = Signature.columns * Signature.rows
+        frames.latest = makeFrame(id: 1, signature: [UInt8](repeating: 100, count: cells))
+        // Done while the whole screen changes leaves the review and checks. The confirmation comes during that check.
+        let brain = start([["click 30 30"], ["finish unverified"], ["done"], ["inspect"], ["done"]]) { index in
+            if index == 2 { frames.latest = makeFrame(id: 2, signature: [UInt8](repeating: 160, count: cells)) }
+            if index == 3 { frames.latest = makeFrame(id: 3, signature: [UInt8](repeating: 220, count: 40) + [UInt8](repeating: 160, count: cells - 40)) }
+        }
+        await finish(brain)
+        XCTAssertEqual(requests.count, 5)
+        XCTAssertTrue(events.kinds().contains(.finished))
+        XCTAssertEqual(sink.actions.count, 1)
     }
 
     func testPersistentUncertaintyExplainsPauseAndContinueLeavesReview() async {

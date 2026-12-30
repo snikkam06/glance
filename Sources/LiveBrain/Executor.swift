@@ -784,7 +784,7 @@ struct PointerGlide {
         switch step.command {
         case .click(_, _, let kind):
             if kind == .left, target.isTextInput { evidence = .focusing }
-            lastClick = Click(turn: context.turn, target: target, pid: destination?.pid ?? inspected.app, focusBefore: before)
+            lastClick = Click(turn: context.turn, target: target, pid: destination?.pid ?? inspected.app, focusBefore: before, front: front)
         case .wait, .scroll, .move: break
         // Tab, Return and most shortcuts move the keyboard on purpose; the clicked field no longer says where text goes.
         case .key(let chord): if !LiveKeys.keepsFocus(chord) { lastClick = nil }
@@ -807,6 +807,8 @@ struct PointerGlide {
 
     private struct Click {
         let turn: Int, target: LiveTarget, pid: Int32?, focusBefore: ElementRef?
+        /// The app in front when it was sent.
+        let front: Int32?
         /// The keyboard had its time to follow this click. The next key does not wait again.
         var waited = false
     }
@@ -816,6 +818,16 @@ struct PointerGlide {
 
     /// A new task starts from whatever the user focused in the meantime.
     func forgetClick() { (lastClick, earlyWakes, keyboard, heldBack) = (nil, 0, nil, 0) }
+
+    /// What the last click of this reply was for.
+    func clickedTarget(in turn: Int) -> LiveTarget? { lastClick.flatMap { $0.turn == turn ? $0.target : nil } }
+
+    /// A click in the Dock, or on a link in another app, brings a different app forward. Once the model has seen `front`
+    /// there, the click no longer says where text goes. While the same app stays in front, it still does.
+    func forgetClickElsewhere(front: Int32) {
+        guard let last = lastClick, front != last.pid, front != last.front else { return }
+        lastClick = nil
+    }
 
     /// Where keys of one reply are meant to go: what the model saw, then what the reply's own commands made of it.
     /// Nil for what one of those commands may rightly have changed.
@@ -835,6 +847,7 @@ struct PointerGlide {
     /// Keys in a row that were held back because much of the screen had changed. The brain gives up after a few: a screen
     /// that never rests is no reason to press one blindly.
     private(set) var heldBack = 0
+    func forgetHeldBack() { heldBack = 0 }
 
     /// Much of the screen is different: another page, or a dialog over a good part of it.
     func hasChangedMuch(since frame: LiveFrame) -> Bool {

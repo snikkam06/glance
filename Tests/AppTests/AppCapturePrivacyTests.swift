@@ -46,6 +46,22 @@ import XCTest
         }
     }
 
+    func testRecoveryWorksWithEveryCaptureAndTimingCombination() {
+        let config = ProviderConfig(model: OpenAIModel.astra.id, apiKey: PlanAccess.reference)
+        for hidden in [false, true] {
+            CompatibilitySettings.setHidesFromScreenCapture(hidden)
+            for paced in [false, true] {
+                CompatibilitySettings.setHumanizesInput(paced)
+                for fullDesktop in [false, true] {
+                    let options = LiveBrainRun.sessionOptions(config: config, fullDesktop: fullDesktop)
+                    XCTAssertTrue(options.recovers)
+                    XCTAssertEqual(options.humanizeInput, paced)
+                    XCTAssertEqual(CompatibilitySettings.hidesFromScreenCapture, hidden)
+                }
+            }
+        }
+    }
+
     func testCaptureAndInputSettingsAreIndependentAndLegacyMigratesToBoth() {
         CompatibilitySettings.setHidesFromScreenCapture(true)
         XCTAssertTrue(CompatibilitySettings.hidesFromScreenCapture)
