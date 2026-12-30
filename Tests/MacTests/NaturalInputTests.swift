@@ -87,4 +87,13 @@ final class NaturalInputTests: XCTestCase {
         try EventSink.deliverKeyboard(keys, held: []) { sent.append($0.type) }
         XCTAssertEqual(sent, [.keyDown, .keyUp, .keyDown, .keyUp])
     }
+
+    func testPointerGlideEmitsRealMouseMovedEventsAlongThePath() throws {
+        let event = try EventSink.mouseMovedEvent(at: CGPoint(x: 123, y: 456), marker: 99)
+        XCTAssertEqual(event.type, .mouseMoved)
+        XCTAssertEqual(event.location, CGPoint(x: 123, y: 456))
+        XCTAssertEqual(event.flags, [])
+        XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), 99)
+        XCTAssertGreaterThan(event.timestamp, 0)
+    }
 }

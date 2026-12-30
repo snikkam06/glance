@@ -79,10 +79,33 @@ public final class EventSink: SystemPointerSink, @unchecked Sendable {
         }
     }
 
+    /// Move the desktop pointer and deliver a real `mouseMoved` event at the point, so
+    /// browser pages and activity monitors see the curved path instead of a teleport.
     package func positionPointer(at point: CGPoint) throws {
         guard humanizeInput, application == nil, display == nil else { throw Rejection.invalid }
         guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
+        guard !Self.mouseBusy else { throw Rejection.inputFailed }
+        let event = try Self.mouseMovedEvent(at: point, marker: marker)
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Native menus track hover on every move, so their approach stays quiet until the final move.
+    package func warpPointer(at point: CGPoint) throws {
+        guard humanizeInput, application == nil, display == nil else { throw Rejection.invalid }
+        guard !IsSecureEventInputEnabled() else { throw Rejection.secureField }
         guard !Self.mouseBusy, CGWarpMouseCursorPosition(point) == .success else { throw Rejection.inputFailed }
+    }
+
+    static func mouseMovedEvent(at point: CGPoint, marker: Int64) throws -> CGEvent {
+        guard point.x.isFinite, point.y.isFinite,
+              let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                                  mouseCursorPosition: point, mouseButton: .left) else {
+            throw Rejection.inputFailed
+        }
+        event.flags = []
+        event.setIntegerValueField(.eventSourceUserData, value: marker)
+        event.timestamp = CGEventTimestamp(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        return event
     }
 
     private func listeningPort() throws -> CFMachPort {
