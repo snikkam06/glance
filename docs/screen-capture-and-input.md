@@ -1,6 +1,6 @@
 # Screen Capture and Input
 
-Glance has two independent options under **Settings → Screen capture & input**: one keeps Glance's windows out of screen shares and recordings where macOS supports it, and one gives typing and clicks a natural rhythm. You can use either without the other.
+Glance has two independent options under **Settings → Screen & Input**: one keeps Glance's windows out of screen shares and recordings where macOS supports it, and one gives typing and clicks a natural rhythm. You can use either without the other.
 
 ## What screen shares and pages can see
 
@@ -73,7 +73,7 @@ Press **⌃⌥⌘H** anywhere to hide or restore all Glance floating overlays at
 
 ## Using it
 
-1. Open **Settings… → Screen capture & input** and turn on either or both options. Earlier saved choices migrate automatically to these settings.
+1. Open **Settings… → Screen & Input** and turn on either or both options. Earlier saved choices migrate automatically to these settings.
 2. Choose **Start Now**. With capture hiding on, the menu-bar icon hides while the session runs.
 3. Start sharing your screen when ready. Choosing a single browser tab or window also excludes overlapping windows; with entire-screen sharing Glance's windows are left out where supported.
 4. Use Glance by voice or with the capsule as usual. Press **⌃⌥⌘H** to hide or restore overlays immediately.

@@ -19,9 +19,9 @@ Choose **End Session**, the ✕ button on the capsule, to turn Execute off and s
 ## Work in one app
 
 1. Open the app you want Glance to use. Leave its windows visible on the current desktop. Exit full screen and unminimize the window you need.
-2. In **Settings**, finish **Check Model**. Under **Work in → Independent control**, choose the running app. If two copies share a name, their process numbers distinguish them.
+2. In **Settings**, finish **Check Model**. On **General**, under **Work in → Independent control**, choose the running app. If two copies share a name, their process numbers distinguish them.
 3. Choose **Start Now**. Glance creates a temporary display on this Mac, moves the app’s visible movable windows there and captures that app. Switch to a different app for your own work. Move your mouse or press a key once before giving the first instruction.
-4. Give Glance a task. Open **Settings → App preview** for a read-only view. **Esc** pauses a task even while you are working elsewhere. **Stop** ends the task and leaves the session open.
+4. Give Glance a task. Open **Settings → General → App preview** for a read-only view. **Esc** pauses a task even while you are working elsewhere. **Stop** ends the task and leaves the session open.
 5. Choose **End Session** to stop capture and return the windows. Choose **Full Desktop** before starting again if your task needs several apps. Each launch starts with Full Desktop selected.
 
 Independent control uses one running process. Use menus inside its windows. The system menu bar, separate helper apps, cross-app navigation and windows on other Spaces are outside its scope. If the selected app quits or is hidden, the session ends. Some apps require actual foreground focus or read the physical cursor. Native menus can dismiss when you click elsewhere. An unavailable display or window prevents independent control from starting. Glance never switches to desktop input to complete the task.
@@ -46,7 +46,7 @@ During Execute, Visi follows the pointer, looks toward upcoming clicks and glanc
 
 On ordinary OpenAI task turns, the model can suggest one expression and an optional gesture within its reply. This adds no separate request. The suggestion cannot issue commands. Visi also reacts locally when the model sends no suggestion. An open text answer uses the speaking animation without playing sound. Right-click the face in Settings or on the floating panel to try **Preview Expression** or **Preview Gesture**. A preview lasts four seconds or until activity changes. Hover for details. With **Reduce Motion** on, each state keeps a still image and a text label. Use **Esc** to pause immediately.
 
-If another app already uses Right Command, choose **Change** next to **Talk Key** in **Settings…** and press the key you want: the right Command, Option, Control or Shift, or the left Option or Control. It works at once and is remembered.
+If another app already uses Right Command, choose **Change** next to **Talk Key** on the **Voice** page of **Settings…** and press the key you want: the right Command, Option, Control or Shift, or the left Option or Control. It works at once and is remembered.
 
 The task, the microphone and the session end separately:
 
@@ -73,9 +73,9 @@ For a rotatable illustration, try “Show a rocket in 3D and label the parts.”
 
 Close the answer to clear its marks. A new task, switching apps or Spaces, or **End Session** clears the desktop marks too. Glance uses the existing capture on this Mac to follow individual targets while the answer is open. It sends no extra images for tracking. Rapid scrolling, repeated patterns, layout changes or lost targets can make marks disappear or shift. Ask again on the new view. Independent control and the local model do not show these overlays.
 
-Turn off **Settings → Pointer animation** to remove the animated Glance pointer during Execute. The Mac pointer, click targets and drawings are unchanged. Turning animation back on restores it for the next action.
+Turn off **Settings → General → Pointer animation** to remove the animated Glance pointer during Execute. The Mac pointer, click targets and drawings are unchanged. Turning animation back on restores it for the next action.
 
-With animation on, enable **Settings → Work in → Follow my pointer between tasks** before starting Full Desktop for a companion between tasks. Following is off by default. macOS **Reduce Motion** skips cursor travel and shows the finished drawings immediately.
+With animation on, enable **Settings → General → Follow my pointer between tasks** before starting Full Desktop for a companion between tasks. Following is off by default. macOS **Reduce Motion** skips cursor travel and shows the finished drawings immediately.
 
 ## Known limits
 
@@ -146,7 +146,7 @@ Glance can talk to a local server on this Mac that speaks the OpenAI-compatible 
 python -m mlx_vlm.server --model <model> --host 127.0.0.1 --port 8080
 ```
 
-2. Open **Settings…**, expand **Connect a Model**, and select **Local model**.
+2. Open **Settings…**, go to the **Model** page, and select **Local model**.
 3. Enter the server **port** (default `8080`) and the exact **model** name your server expects. No API key is needed or sent.
 4. Choose **Check Model** (this sends a synthetic test image to your local server with a 300-second timeout and automatically finds whether the model answers in image pixels or 0–1000 coordinates), then choose **Start Now**.
 

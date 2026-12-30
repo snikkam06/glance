@@ -57,6 +57,6 @@ struct ClaudeKeyFields<Check: View>: View {
     }
 
     private func label(_ text: String) -> some View {
-        Text(text).font(Theme.body).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+        Text(text).font(Theme.body).foregroundStyle(Theme.textSecondary).frame(width: 64, alignment: .leading)
     }
 }

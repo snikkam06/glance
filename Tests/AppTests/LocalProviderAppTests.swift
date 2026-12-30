@@ -271,7 +271,7 @@ import XCTest
         for dark in [false, true] {
             let size = try render(ConnectView(model: model, start: {}), dark: dark,
                                   name: "setup-local-\(dark ? "dark" : "light")")
-            XCTAssertEqual(size.width, 460)
+            XCTAssertEqual(size.width, ConnectView.size.width)
             XCTAssertLessThan(size.height, 700)
         }
     }

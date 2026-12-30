@@ -59,7 +59,7 @@ Effort never goes below your selection or above what the model offers. Briefs an
 
 ## Measurements
 
-Expand **Live Performance** in Settings. **First action** measures time from Send or the final transcript until Glance dispatches the first input or launch. It includes keyboard handoff. Early voice navigation appears as time before the final transcript. A task without input shows a dash. A launch may take longer to become visible.
+Expand **Live Performance** on the **General** page of Settings. **First action** measures time from Send or the final transcript until Glance dispatches the first input or launch. It includes keyboard handoff. Early voice navigation appears as time before the final transcript. A task without input shows a dash. A launch may take longer to become visible.
 
 **First output** measures the latest model turn. **First command** adds the time until the first complete line, and **Between actions** is the median gap between the inputs of a task. The panel also shows transport, requested effort, task duration, planning and review turns, previews, local actions and blocked repeats. The avoided-turn estimate credits one turn per local navigation sequence or condition followed by an action. It cannot predict what another model run would have done.
 

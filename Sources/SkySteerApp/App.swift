@@ -278,11 +278,14 @@ enum SkySteerMain {
             return
         }
         let host = NSHostingController(rootView: view)
+        // Settings draws its own backdrop up under the title bar, and is sized without room for it.
+        if id == "connect" { host.safeAreaRegions = [] }
         let window = makeWindow(host)
         CapturePrivacy.apply(to: window)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.titlebarAppearsTransparent = true
+        if id == "connect" { window.styleMask.insert(.fullSizeContentView) }
         window.titleVisibility = .hidden
         window.backgroundColor = NSColor(Theme.background)
         if id == "history" { window.styleMask.insert(.resizable) }

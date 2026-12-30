@@ -66,7 +66,7 @@ struct ClaudeFields<Check: View>: View {
     }
 
     private func label(_ text: String) -> some View {
-        Text(text).font(Theme.body).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+        Text(text).font(Theme.body).foregroundStyle(Theme.textSecondary).frame(width: 64, alignment: .leading)
     }
 
     /// Both at once: each change of the draft ends a session and asks for another check.

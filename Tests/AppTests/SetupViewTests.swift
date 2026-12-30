@@ -5,18 +5,13 @@ import XCTest
 
 /// The one setup view in the states a new user meets.
 @MainActor final class SetupViewTests: XCTestCase {
-    /// Returns the height, which the window follows.
-    @discardableResult
-    private func draw(_ model: AppModel, _ name: String) throws -> CGFloat {
-        let view = ConnectView(model: model, start: {})
-        var height: CGFloat = 0
+    private func draw(_ model: AppModel, _ name: String, pane: SettingsPane? = nil) throws {
+        let view = ConnectView(model: model, start: {}, chosen: pane)
         for dark in [false, true] {
             let size = try render(view, dark: dark, name: "setup-\(name)-\(dark ? "dark" : "light")")
-            XCTAssertEqual(size.width, 460)
-            height = size.height
+            // One size on every page and in every state, so the window never jumps. It fits a small laptop screen.
+            XCTAssertEqual(size, ConnectView.size)
         }
-        XCTAssertLessThan(height, 700, "\(name) fits a small laptop screen without scrolling")
-        return height
     }
 
     func testDrawsEachStep() async throws {
@@ -29,19 +24,18 @@ import XCTest
 
         backend.grants = .execute
         await first.refreshPermissions()
-        let connect = try draw(first, "3-connect")
+        try draw(first, "3-connect")
 
         backend.visionError = ProviderError.unauthorized
         first.draft.key = "test-key"
         await first.verifyModel()
-        XCTAssertGreaterThan(try draw(first, "4-wrong-key"), connect)
+        try draw(first, "4-wrong-key")
 
         backend.visionError = nil
         backend.grants = .executeAndTalk
         await first.refreshPermissions()
         await first.verifyModel()
-        let ready = try draw(first, "5-ready-to-start")
-        XCTAssertLessThan(ready, connect, "finished steps fold")
+        try draw(first, "5-ready-to-start")
 
         await first.startExecute()
         try draw(first, "6-running")
@@ -49,6 +43,13 @@ import XCTest
         XCTAssertNotNil(first.notice)
         try draw(first, "7-ended")
         XCTAssertFalse(backend.permissionCalls.contains { $0.0 == .microphone && $0.1 })
+    }
+
+    func testDrawsEveryPage() async throws {
+        let model = await connectedModel(FakeBackend(grants: .executeAndTalk))
+        for pane in SettingsPane.allCases {
+            try draw(model, "page-\(pane)", pane: pane)
+        }
     }
 
     func testSubscriptionSetupWithLocalVoice() async throws {
@@ -59,6 +60,8 @@ import XCTest
         model.catalog = [PlanModel(slug: model.draft.model, display_name: "GPT-6.1 Terra", visibility: "list")]
         model.draft.connected = true
         try draw(model, "connected")
+        await model.verifyModel()
+        try draw(model, "connected-general", pane: .general)
     }
 
     func testDrawsEachModelWithItsEfforts() async throws {
@@ -87,7 +90,7 @@ import XCTest
         let model = AppModel(backend: FakeBackend())
         model.talkKey = .rightOption
         for dark in [false, true] {
-            try render(PreferencesCard(model: model, choosing: true).frame(width: 420).padding(), dark: dark,
+            try render(VStack(alignment: .leading) { VoicePane(model: model, choosing: true) }.frame(width: 460).padding(), dark: dark,
                        name: "talk-key-choice-\(dark ? "dark" : "light")")
         }
     }
@@ -101,7 +104,7 @@ import XCTest
             model.draft.key = "test-key"
             await model.refreshPermissions()
             if checked { await model.verifyModel() }
-            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 460, height: 560), styleMask: [.titled], backing: .buffered, defer: true)
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: ConnectView(model: model, start: { XCTFail("Return never starts Execute") }))
             window.contentView?.layoutSubtreeIfNeeded()

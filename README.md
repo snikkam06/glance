@@ -39,7 +39,7 @@ Glance keeps the recent request, screen context, and actions in mind so you can 
 
 Visi is the floating face that reacts to your voice and follows the task. Click to toggle hands-free listening, hover for controls, or right-click to preview expressions and pin the controls.
 
-**Keep using your Mac.** Open **Settings → Work in** after the model check. Under **Independent control**, choose an open app, then choose **Start Now**. Glance moves its visible windows to a temporary display on this Mac. Work in a different app while Glance uses the selected app’s controls. **End Session** brings the windows back. [Setup and limits](docs/setup.md#work-in-one-app)
+**Keep using your Mac.** Open **Settings → General → Work in** after the model check. Under **Independent control**, choose an open app, then choose **Start Now**. Glance moves its visible windows to a temporary display on this Mac. Work in a different app while Glance uses the selected app’s controls. **End Session** brings the windows back. [Setup and limits](docs/setup.md#work-in-one-app)
 
 **Full Desktop** is the default. It shares keyboard focus and can move the Mac pointer for menus. A blue ripple means Glance sent a click. The app can still ignore it. Press **Esc** to pause.
 
@@ -72,7 +72,7 @@ Visi is the floating face that reacts to your voice and follows the task. Click 
 
 **Act while speaking** lets familiar navigation commands like “Open Safari” or “Go back” start early. Longer requests can send up to two read-only previews as you speak. Switch this off in Settings if you prefer Glance to wait until you finish.
 
-**Screen capture & input** options in Settings can keep Glance's windows and menu-bar icon out of screen shares where supported and give synthetic typing and clicks natural, human-like pauses without using the clipboard. Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>H</kbd> anywhere to hide or restore all overlays. [How it works →](docs/screen-capture-and-input.md)
+**Screen & Input** options in Settings can keep Glance's windows and menu-bar icon out of screen shares where supported and give synthetic typing and clicks natural, human-like pauses without using the clipboard. Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>H</kbd> anywhere to hide or restore all overlays. [How it works →](docs/screen-capture-and-input.md)
 
 **On-device speech** uses Apple Speech for both push-to-talk and hands-free listening. If on-device recognition is unavailable, use typing. Optional local session recordings can contain screenshots and task content and are off by default.
 
