@@ -262,7 +262,7 @@ final class HUDPresentationTests: XCTestCase {
             let payload = VisiState(.resting, preview: .init(gesture: gesture)).payload
             XCTAssertEqual(payload["activity"] as? String, "speaking")
             XCTAssertEqual(payload["accent"] as? String, gesture.rawValue)
-            XCTAssertEqual(Set(payload.keys), ["activity", "expression", "level", "still", "x", "y", "accent", "turn", "mood", "preview", "speaking"])
+            XCTAssertEqual(Set(payload.keys), ["activity", "expression", "level", "still", "x", "y", "accent", "turn", "mood", "preview", "speaking", "ghost"])
         }
     }
 

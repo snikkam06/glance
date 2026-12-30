@@ -35,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Visi turns into a ghost while [Hide from screen capture](docs/screen-capture-and-input.md#hide-from-screen-capture) is on and back into the usual face when it is off. The menu bar icon follows. The ghost shows the setting is on; it does not confirm that a recorder honors it.
 - [Live Mode](docs/live-mode.md#first-action-measurements-december-22-2026) can open a supported app or site locally after Send or final speech. It keeps the timing of stable spoken clauses as a request grows, counts screen checks made during inference and can open an explicitly requested app before adaptive planning. Hands-free mode counts silence heard while waiting for the first words from Apple Speech.
 - Floating controls follow the colors of Visi’s face. Hands-free mode hides routine captions and keeps a microphone indicator, questions and recovery actions visible. The reported service tier remains in Settings.
 
